@@ -14,7 +14,7 @@ import type { MachineSessions, ThreadSelection } from "../tree/model";
 import { Approval, answers as answerLog, asksFrom, type Ask } from "./Approval";
 import { Composer } from "./Composer";
 import type { ComposerState } from "./state";
-import { agentChoices, cachedLevelsFor, pickAgent, recentCommands } from "./model";
+import { agentChoices, cachedLevelsFor, pickAgent, recentOffer } from "./model";
 import { busyRun } from "../automations/model";
 
 export type SessionComposerDeps = {
@@ -79,6 +79,22 @@ export function createSessionComposer(deps: SessionComposerDeps): (compact?: () 
     });
   }
 
+  /** The session whose slash commands are offered: the open one, or for a new one the agent's recent. */
+  const offering = computed(() => {
+    const machine = selected()?.machine ?? draft.machine()?.id;
+    const from = selected() ? session() : recentOffer(deps.machines().find((m) => m.machine.id === machine)?.sessions ?? [], sentAgent(), draft.current().dir);
+    return { core: deps.coreFor(machine), from };
+  });
+  // Read once as it becomes the one, as it changes and as its Core is back, which lists every session anew; after a read of the same table from another, which may have brought none.
+  let tried: Session | null = null;
+  effect(() => {
+    const { core, from } = offering();
+    if (!core || !from) return void (tried = null);
+    if (core.readingCommands(from) || from === tried) return;
+    tried = from;
+    untracked(() => void core.readCommands(from));
+  });
+
   /** The branch checked out in the open session's folder, read as it opens and as each of its turns starts and ends. */
   const branch = signal<{ at: string; name: string | null } | null>(null);
   const branchOf = computed(() => {
@@ -123,9 +139,8 @@ export function createSessionComposer(deps: SessionComposerDeps): (compact?: () 
       canSubmit={() => selected() !== null || draft.ready(catalogs.catalog())}
       onSend={deps.onSend}
       commands={() => {
-        if (selected()) return session()?.commands ?? [];
-        const machine = draft.machine()?.id;
-        return recentCommands(deps.machines().find((m) => m.machine.id === machine)?.sessions ?? [], sentAgent(), draft.current().dir);
+        const { core, from } = offering();
+        return from ? (core?.commands(from) ?? []) : [];
       }}
       skills={{
         source: () => {

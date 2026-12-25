@@ -192,7 +192,7 @@ pub struct Step {
 }
 
 /// A slash command the agent offers; `hint` describes its free-text input.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 pub struct Command {
     pub name: String,
     pub description: String,

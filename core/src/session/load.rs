@@ -353,6 +353,7 @@ mod tests {
             active: u64::MAX,
             rev: u64::MAX,
             commands: vec![crate::acp::Command { name: "n".into(), description: "d".into(), hint: some("h") }],
+            offers: None,
             context: Some(Window { used: u64::MAX, size: u64::MAX, cost: Some(Cost { amount: f64::MAX, unit: "USD".into() }) }),
             retry_at: Some(u64::MAX),
             permission: Permission::Ask,

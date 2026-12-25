@@ -13,8 +13,8 @@ use crate::git;
 use crate::mcp;
 use crate::skills;
 use crate::update;
-use crate::protocol::{Call, Create, Creator, ErrorKind, Failure, FileText, Followup, GitAction, McpList, McpTools, Reply, Sessions, SkillPage, ThreadRead, fit_page};
-use crate::session::{New, Note, Swarm};
+use crate::protocol::{Call, Create, Creator, ErrorKind, Failure, FileText, Followup, GitAction, McpList, McpTools, Offered, Reply, Sessions, SkillPage, ThreadRead, fit_page};
+use crate::session::{New, Note, Swarm, offers};
 use crate::workflow;
 use crate::store;
 
@@ -41,7 +41,7 @@ impl Core {
             return Err(failure(ErrorKind::Forbidden, format!("{method} is only allowed on this machine")));
         }
         match call {
-            Call::SessionsList(p) => match self.sessions.page(p.after.as_deref()) {
+            Call::SessionsList(p) => match self.sessions.page(p.after.as_deref(), p.lean) {
                 Ok((sessions, more)) => Ok(Reply::SessionsList(Sessions { sessions, more })),
                 Err(e) => {
                     error!(error = %e, "cannot measure a sessions.list page");
@@ -104,6 +104,10 @@ impl Core {
                 Ok(Reply::SessionSwarm(Box::new(meta)))
             }
             Call::UpdateCheck => update::check().await.map(Reply::UpdateCheck),
+            Call::SessionCommands(t) => {
+                let commands = self.sessions.commands(&t.session)?;
+                Ok(Reply::SessionCommands(Offered { offers: offers(&commands), commands }))
+            }
             Call::DirsList(d) => blocking("dirs.list", move || dirs::list(d.path.as_deref())).await.map(Reply::DirsList),
             Call::SessionDelete(t) => {
                 self.sessions.delete(&t.session).await?;

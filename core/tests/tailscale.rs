@@ -273,7 +273,7 @@ async fn tailscale_helper_supervision_same_login_gate_expiry_and_cli() {
         panic!("expected hello");
     };
     assert_eq!(serde_json::from_str::<Value>(h.as_str()).unwrap()["type"], "hello");
-    let listed = call_ws(&mut ts_in, 1, Call::SessionsList(SessionsPage { after: None })).await;
+    let listed = call_ws(&mut ts_in, 1, Call::SessionsList(SessionsPage { after: None, lean: false })).await;
     assert_eq!(listed["reply"]["method"], "sessions.list");
     let forbidden = call_ws(&mut ts_in, 2, Call::LinkGet).await;
     assert_eq!(forbidden["error"]["kind"], "forbidden");
@@ -412,7 +412,7 @@ async fn tailscale_helper_supervision_same_login_gate_expiry_and_cli() {
     // 6b. Calling core.stop_link() while HTTP stays up closes active /api/tailnet, clears remote backend, and rejects new ingress.
     let mut ts_stop = connect_ws(&ingress_url, &[("authorization", &format!("Bearer {new_tok}")), ("x-ely-tailnet-login", "alice@example.com")]).await.unwrap();
     let _ = timeout(Duration::from_secs(5), ts_stop.next()).await.unwrap().unwrap().unwrap();
-    let live_list = call_ws(&mut ts_stop, 1, Call::SessionsList(SessionsPage { after: None })).await;
+    let live_list = call_ws(&mut ts_stop, 1, Call::SessionsList(SessionsPage { after: None, lean: false })).await;
     assert_eq!(live_list["reply"]["method"], "sessions.list");
     let before_stop: Vec<Machine> = http
         .get(format!("http://127.0.0.1:{port}/api/machines"))

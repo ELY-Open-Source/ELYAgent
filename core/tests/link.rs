@@ -504,7 +504,7 @@ async fn uplink_coalesces_watched_thread_to_at_most_4_fps_and_drops_unwatched_th
         .unwrap()
         .to_owned();
     for _ in 0..40 {
-        let list = call_ws(&mut ws, 4, Call::SessionsList(SessionsPage { after: None })).await;
+        let list = call_ws(&mut ws, 4, Call::SessionsList(SessionsPage { after: None, lean: false })).await;
         let all_waiting = list["reply"]["result"]["sessions"].as_array().unwrap().iter().all(|s| s["status"] == "waiting");
         if all_waiting {
             break;

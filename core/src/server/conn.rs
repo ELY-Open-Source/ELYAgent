@@ -120,8 +120,13 @@ pub(super) async fn run_connection(
     let mut out = vec![Frame::Hello { version: VERSION, halted: core.halted(), deploy: if loopback { core.deploy_state() } else { None }, skipped: core.sessions.skipped().to_vec(), skipped_more: core.sessions.skipped_more() }];
     let (mut reads, mut reading, mut held) = (VecDeque::<(u64, ThreadRead)>::new(), None::<Reading>, Vec::new());
     let mut event_in_flight: Option<oneshot::Receiver<()>> = None;
+    // Its frontend asked for sessions without their slash commands.
+    let mut lean = false;
     'connection: loop {
-        for frame in out.drain(..) {
+        for mut frame in out.drain(..) {
+            if lean {
+                frame.lean();
+            }
             if close_on.as_ref().is_some_and(|rx| rx.has_changed().unwrap_or(true)) {
                 info!(peer = %label, "remote link changed; closing connection");
                 break 'connection;
@@ -198,7 +203,11 @@ pub(super) async fn run_connection(
                             }
                         });
                     }
-                    Ok(Request { id, call }) => {
+                    Ok(Request { id, mut call }) => {
+                        if let Call::SessionsList(p) = &mut call {
+                            lean |= p.lean;
+                            p.lean = lean;
+                        }
                         let (core, tx) = (core.clone(), tx.clone());
                         tokio::spawn(async move {
                             let method = call.method();

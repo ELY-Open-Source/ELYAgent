@@ -3,4 +3,8 @@
 /**
  * A page of `sessions.list`: the sessions after the id `after`, the first page without it.
  */
-export type SessionsPage = { after?: string | null, };
+export type SessionsPage = { after?: string | null, 
+/**
+ * From this request on, every session sent on the connection has `offers` in place of `commands`.
+ */
+lean?: boolean, };

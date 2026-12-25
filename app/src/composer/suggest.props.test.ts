@@ -3,7 +3,7 @@ import { forAll, type Rng } from "../prop";
 import { tally } from "../tally";
 import type { FileEntry } from "../protocol/FileEntry";
 import type { Session } from "../protocol/Session";
-import { recentCommands } from "./model";
+import { recentOffer } from "./model";
 import { marks, matchCommands, matchFiles, mention, mentioned, menuWord, slashOpen, spans, trigger } from "./Suggest";
 
 const TEXT = ["a", "b", " ", "\n", "@", "/", ".", "é", "İ"];
@@ -267,23 +267,22 @@ test("I79 list property: the @ menu lists Core's entries in Core's order, at mos
 });
 
 test("I80 recent property: a new session offers the commands of the agent's latest session with commands in its folder, else in any folder, else none", async () => {
-  const seen = tally("one in the folder", "one in the folder older than another's", "only elsewhere", "none");
+  const seen = tally("named only", "one in the folder", "one in the folder older than another's", "only elsewhere", "none");
   await forAll(1000, (rng, log) => {
-    const sessions = Array.from({ length: rng.int(0, 6) }, (_, i) => ({ id: `s${i}`, agent: rng.pick(["a", "b"]), dir: rng.pick(["/p", "/q"]), active: rng.int(0, 4), commands: rng.bool() ? [{ name: `c${i}`, description: "" }] : rng.bool() ? [] : undefined }) as unknown as Session);
+    const sessions = Array.from({ length: rng.int(0, 6) }, (_, i) => ({ id: `s${i}`, agent: rng.pick(["a", "b"]), dir: rng.pick(["/p", "/q"]), active: rng.int(0, 4), ...(rng.bool() ? (rng.bool() ? { offers: `o${i}` } : { commands: [{ name: `c${i}`, description: "" }] }) : { commands: rng.bool() ? [] : undefined }) }) as unknown as Session);
     const agent = rng.pick(["a", "b", null]);
     const dir = rng.pick(["/p", "/q", ""]);
-    log.push(JSON.stringify(sessions.map((s) => [s.agent, s.dir, s.active, s.commands?.length ?? null])), String(agent), dir);
-    const offered = sessions.filter((s) => s.agent === agent && (s.commands?.length ?? 0) > 0);
+    log.push(JSON.stringify(sessions.map((s) => [s.agent, s.dir, s.active, s.commands?.length ?? s.offers ?? null])), String(agent), dir);
+    const offered = sessions.filter((s) => s.agent === agent && ((s.commands?.length ?? 0) > 0 || s.offers !== undefined));
     const latest = (list: Session[]) => [...list].sort((x, y) => y.active - x.active)[0];
     const near = latest(offered.filter((s) => s.dir === dir));
     const want = near ?? latest(offered);
-    const got = recentCommands(sessions, agent, dir);
-    expect(got).toEqual(want?.commands ?? []);
-    const from = (commands: typeof got) => sessions.find((s) => commands.length && s.commands?.[0]?.name === commands[0].name);
-    const [here, anywhere] = [from(got), from(recentCommands(sessions, agent, ""))];
+    const [here, anywhere] = [recentOffer(sessions, agent, dir), recentOffer(sessions, agent, "")];
+    expect(here).toBe(want ?? null);
     seen.saw("one in the folder", here?.dir === dir);
     seen.saw("only elsewhere", here && here.dir !== dir);
-    seen.saw("none", !got.length);
+    seen.saw("none", !here);
+    seen.saw("named only", here?.offers);
     seen.saw("one in the folder older than another's", here?.dir === dir && anywhere!.active > here.active);
   });
   seen.all();

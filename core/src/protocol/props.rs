@@ -28,6 +28,8 @@ fn corpus() -> Vec<Value> {
         ("session.send", json!({"session": "s", "text": "t"})),
         ("session.send", json!({"session": "s", "text": "t", "attach": [{"kind": "file", "path": "p"}, {"kind": "skill", "name": "n"}]})),
         ("session.stop", json!({"session": "s"})),
+        ("session.commands", json!({"session": "s"})),
+        ("sessions.list", json!({"after": "s", "lean": true})),
         ("session.delete", json!({"session": "s"})),
         ("session.goal", json!({"session": "s", "on": true})),
         ("session.goal", json!({"session": "s", "on": false, "replace": true, "limit": {"turns": 3, "tokens": 9}})),
@@ -131,7 +133,7 @@ fn i41_the_corpus_parses_and_names_every_method_of_the_ts_call_type() {
         named.insert(parsed.call.method().to_owned());
     }
     assert_eq!(named, ts_methods());
-    assert_eq!(named.len(), 41);
+    assert_eq!(named.len(), 42);
 }
 
 proptest! {
@@ -237,6 +239,8 @@ fn i41_generated_types_accept_core_json() {
         serde_json::from_value(m).unwrap()
     };
     let full = meta(json!({"model": "m", "level": "l", "acp": "x", "base": "b", "workflow": "w", "workers": [{"role": {"name": "r", "agent": "a", "model": "m", "level": "l"}, "acp": "y"}, {"role": {"name": "s", "agent": "a"}}], "goal": true, "tasks": "TASKS.md", "progress": {"open": 1, "done": 2, "failed": 0}, "limit": {"turns": 2}, "rev": 3, "commands": [{"name": "c", "description": "d", "hint": "h"}], "context": {"used": 1, "size": 2}, "retry_at": 4, "permission": "ask", "permits": ["p"], "queue": [{"id": "q", "text": "t", "files": [{"kind": "image", "name": "n", "mime": "image/png", "path": "p", "size": 1}]}], "pinned": true, "archived": true, "seen": 1, "ended": 2, "attention": "plan", "undoable": 3, "partly": true, "pr": {"number": 1, "state": "draft", "url": "u"}, "automation": "i"}));
+    let full_commands = full.commands.clone();
+    let lean = meta(json!({"offers": "o"}));
     let one = Box::new(meta(json!({})));
     let catalog = crate::agents::Catalog { models: vec![de(json!({"id": "m", "name": "M"}))], current: Some("m".into()), levels: vec![de(json!({"id": "l", "name": "L"}))] };
     let info = AgentInfo {
@@ -270,7 +274,7 @@ fn i41_generated_types_accept_core_json() {
     ];
     frames.extend(events[..2].iter().map(|e| Frame::Event { session: "s".into(), thread: "main".into(), event: e.clone() }));
     let replies = [
-        Reply::SessionsList(Sessions { sessions: vec![meta(json!({})), full.clone()], more: true }),
+        Reply::SessionsList(Sessions { sessions: vec![meta(json!({})), full.clone(), lean], more: true }),
         Reply::SessionCreate(Box::new(full)),
         Reply::SessionSend,
         Reply::SessionStop,
@@ -284,6 +288,7 @@ fn i41_generated_types_accept_core_json() {
         Reply::SessionUpdate(one),
         Reply::SessionGit(None),
         Reply::SessionGit(Some(GitState { branch: Some("b".into()), upstream: None, ahead: 1, changed: 2, pr: Some(Pr { number: 1, state: PrState::Merged, url: "u".into() }), pr_error: None })),
+        Reply::SessionCommands(crate::protocol::Offered { offers: "o".into(), commands: full_commands }),
         Reply::DirsList(Dirs { path: "p".into(), parent: None, dirs: vec![Dir { name: "n".into(), path: "p".into() }], unlisted: Some(ErrorKind::TooLarge) }),
         Reply::ThreadRead(events[..2].to_vec()),
         Reply::ThreadTurns(Turns { turns: vec![Asked { seq: 1, at: 2, turn: Some(1), text: "t".into() }, Asked { seq: 3, at: 4, turn: None, text: String::new() }], more: true }),

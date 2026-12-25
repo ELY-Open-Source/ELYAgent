@@ -90,13 +90,28 @@ export const requests: Request[] = [
   },
   {
     "id": 7,
-    "method": "session.delete",
+    "method": "session.commands",
     "params": {
       "session": "s"
     }
   },
   {
     "id": 8,
+    "method": "sessions.list",
+    "params": {
+      "after": "s",
+      "lean": true
+    }
+  },
+  {
+    "id": 9,
+    "method": "session.delete",
+    "params": {
+      "session": "s"
+    }
+  },
+  {
+    "id": 10,
     "method": "session.goal",
     "params": {
       "session": "s",
@@ -104,7 +119,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 9,
+    "id": 11,
     "method": "session.goal",
     "params": {
       "session": "s",
@@ -117,7 +132,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 10,
+    "id": 12,
     "method": "session.goal",
     "params": {
       "session": "s",
@@ -126,14 +141,14 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 11,
+    "id": 13,
     "method": "session.config",
     "params": {
       "session": "s"
     }
   },
   {
-    "id": 12,
+    "id": 14,
     "method": "session.config",
     "params": {
       "session": "s",
@@ -143,7 +158,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 13,
+    "id": 15,
     "method": "session.swarm",
     "params": {
       "session": "s",
@@ -151,7 +166,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 14,
+    "id": 16,
     "method": "session.swarm",
     "params": {
       "session": "s",
@@ -159,7 +174,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 15,
+    "id": 17,
     "method": "session.permit",
     "params": {
       "session": "s",
@@ -168,7 +183,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 16,
+    "id": 18,
     "method": "session.permit",
     "params": {
       "session": "s",
@@ -189,14 +204,14 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 17,
+    "id": 19,
     "method": "session.rewind",
     "params": {
       "session": "s"
     }
   },
   {
-    "id": 18,
+    "id": 20,
     "method": "session.rewind",
     "params": {
       "session": "s",
@@ -204,14 +219,14 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 19,
+    "id": 21,
     "method": "session.update",
     "params": {
       "session": "s"
     }
   },
   {
-    "id": 20,
+    "id": 22,
     "method": "session.update",
     "params": {
       "session": "s",
@@ -222,7 +237,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 21,
+    "id": 23,
     "method": "session.queue",
     "params": {
       "session": "s",
@@ -234,7 +249,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 22,
+    "id": 24,
     "method": "session.queue",
     "params": {
       "session": "s",
@@ -246,7 +261,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 23,
+    "id": 25,
     "method": "session.queue",
     "params": {
       "session": "s",
@@ -257,7 +272,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 24,
+    "id": 26,
     "method": "session.queue",
     "params": {
       "session": "s",
@@ -268,7 +283,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 25,
+    "id": 27,
     "method": "session.queue",
     "params": {
       "session": "s",
@@ -279,7 +294,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 26,
+    "id": 28,
     "method": "session.git",
     "params": {
       "session": "s",
@@ -289,7 +304,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 27,
+    "id": 29,
     "method": "session.git",
     "params": {
       "session": "s",
@@ -301,7 +316,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 28,
+    "id": 30,
     "method": "session.git",
     "params": {
       "session": "s",
@@ -312,7 +327,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 29,
+    "id": 31,
     "method": "session.git",
     "params": {
       "session": "s",
@@ -325,19 +340,19 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 30,
+    "id": 32,
     "method": "dirs.list",
     "params": {}
   },
   {
-    "id": 31,
+    "id": 33,
     "method": "dirs.list",
     "params": {
       "path": "p"
     }
   },
   {
-    "id": 32,
+    "id": 34,
     "method": "thread.read",
     "params": {
       "session": "",
@@ -345,7 +360,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 33,
+    "id": 35,
     "method": "thread.read",
     "params": {
       "session": "s",
@@ -356,7 +371,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 34,
+    "id": 36,
     "method": "followup.ask",
     "params": {
       "session": "s",
@@ -364,7 +379,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 35,
+    "id": 37,
     "method": "followup.ask",
     "params": {
       "session": "s",
@@ -378,7 +393,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 36,
+    "id": 38,
     "method": "followup.ask",
     "params": {
       "session": "s",
@@ -388,14 +403,14 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 37,
+    "id": 39,
     "method": "files.tree",
     "params": {
       "session": "s"
     }
   },
   {
-    "id": 38,
+    "id": 40,
     "method": "files.tree",
     "params": {
       "session": "s",
@@ -403,7 +418,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 39,
+    "id": 41,
     "method": "thread.turns",
     "params": {
       "session": "s",
@@ -411,7 +426,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 40,
+    "id": 42,
     "method": "thread.turns",
     "params": {
       "session": "s",
@@ -420,7 +435,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 41,
+    "id": 43,
     "method": "files.find",
     "params": {
       "session": "s",
@@ -428,7 +443,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 42,
+    "id": 44,
     "method": "files.read",
     "params": {
       "session": "s",
@@ -436,14 +451,14 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 43,
+    "id": 45,
     "method": "files.diff",
     "params": {
       "session": "s"
     }
   },
   {
-    "id": 44,
+    "id": 46,
     "method": "files.diff",
     "params": {
       "session": "s",
@@ -451,12 +466,12 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 45,
+    "id": 47,
     "method": "agents.list",
     "params": {}
   },
   {
-    "id": 46,
+    "id": 48,
     "method": "agents.list",
     "params": {
       "catalog": "a",
@@ -464,7 +479,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 47,
+    "id": 49,
     "method": "agents.update",
     "params": {
       "op": "add",
@@ -491,7 +506,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 48,
+    "id": 50,
     "method": "agents.update",
     "params": {
       "op": "add",
@@ -504,7 +519,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 49,
+    "id": 51,
     "method": "agents.update",
     "params": {
       "op": "remove",
@@ -512,7 +527,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 50,
+    "id": 52,
     "method": "agents.update",
     "params": {
       "op": "enable",
@@ -521,7 +536,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 51,
+    "id": 53,
     "method": "agents.update",
     "params": {
       "op": "model",
@@ -531,7 +546,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 52,
+    "id": 54,
     "method": "agents.update",
     "params": {
       "op": "add_model",
@@ -540,7 +555,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 53,
+    "id": 55,
     "method": "agents.login",
     "params": {
       "agent": "a",
@@ -548,11 +563,11 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 54,
+    "id": 56,
     "method": "workflows.list"
   },
   {
-    "id": 55,
+    "id": 57,
     "method": "workflows.save",
     "params": {
       "workflow": {
@@ -565,7 +580,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 56,
+    "id": 58,
     "method": "workflows.save",
     "params": {
       "previous": "v",
@@ -591,22 +606,22 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 57,
+    "id": 59,
     "method": "workflows.delete",
     "params": {
       "name": "w"
     }
   },
   {
-    "id": 58,
+    "id": 60,
     "method": "update.check"
   },
   {
-    "id": 59,
+    "id": 61,
     "method": "link.get"
   },
   {
-    "id": 60,
+    "id": 62,
     "method": "link.set",
     "params": {
       "via": "cloudflare",
@@ -615,26 +630,26 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 61,
+    "id": 63,
     "method": "link.set",
     "params": {
       "via": "tailscale"
     }
   },
   {
-    "id": 62,
+    "id": 64,
     "method": "link.deploy"
   },
   {
-    "id": 63,
+    "id": 65,
     "method": "link.deploy.cancel"
   },
   {
-    "id": 64,
+    "id": 66,
     "method": "mcp.list"
   },
   {
-    "id": 65,
+    "id": 67,
     "method": "mcp.save",
     "params": {
       "revision": "",
@@ -644,7 +659,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 66,
+    "id": 68,
     "method": "mcp.save",
     "params": {
       "revision": "0123456789abcdef",
@@ -680,7 +695,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 67,
+    "id": 69,
     "method": "mcp.check",
     "params": {
       "name": "s",
@@ -688,14 +703,14 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 68,
+    "id": 70,
     "method": "skills.list",
     "params": {
       "agent": "claude"
     }
   },
   {
-    "id": 69,
+    "id": 71,
     "method": "skills.list",
     "params": {
       "agent": "codex",
@@ -704,7 +719,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 70,
+    "id": 72,
     "method": "skills.update",
     "params": {
       "agent": "claude",
@@ -713,11 +728,11 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 71,
+    "id": 73,
     "method": "automations.list"
   },
   {
-    "id": 72,
+    "id": 74,
     "method": "automations.save",
     "params": {
       "id": "",
@@ -737,7 +752,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 73,
+    "id": 75,
     "method": "automations.save",
     "params": {
       "id": "i",
@@ -765,7 +780,7 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 74,
+    "id": 76,
     "method": "automations.save",
     "params": {
       "id": "",
@@ -785,14 +800,14 @@ export const requests: Request[] = [
     }
   },
   {
-    "id": 75,
+    "id": 77,
     "method": "automations.delete",
     "params": {
       "id": "i"
     }
   },
   {
-    "id": 76,
+    "id": 78,
     "method": "automations.run",
     "params": {
       "id": "i"
@@ -1814,6 +1829,18 @@ export const frames: Frame[] = [
               "url": "u"
             },
             "automation": "i"
+          },
+          {
+            "id": "s",
+            "dir": "d",
+            "agent": "a",
+            "title": "t",
+            "status": "waiting",
+            "goal": false,
+            "created": 1,
+            "active": 2,
+            "rev": 0,
+            "offers": "o"
           }
         ],
         "more": true
@@ -2080,6 +2107,23 @@ export const frames: Frame[] = [
     "type": "reply",
     "id": 14,
     "reply": {
+      "method": "session.commands",
+      "result": {
+        "offers": "o",
+        "commands": [
+          {
+            "name": "c",
+            "description": "d",
+            "hint": "h"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "reply",
+    "id": 15,
+    "reply": {
       "method": "dirs.list",
       "result": {
         "path": "p",
@@ -2096,7 +2140,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 15,
+    "id": 16,
     "reply": {
       "method": "thread.read",
       "result": [
@@ -2117,7 +2161,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 16,
+    "id": 17,
     "reply": {
       "method": "thread.turns",
       "result": {
@@ -2140,7 +2184,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 17,
+    "id": 18,
     "reply": {
       "method": "followup.ask",
       "result": {
@@ -2151,7 +2195,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 18,
+    "id": 19,
     "reply": {
       "method": "followup.ask",
       "result": {
@@ -2162,7 +2206,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 19,
+    "id": 20,
     "reply": {
       "method": "files.tree",
       "result": [
@@ -2176,7 +2220,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 20,
+    "id": 21,
     "reply": {
       "method": "files.find",
       "result": {
@@ -2193,7 +2237,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 21,
+    "id": 22,
     "reply": {
       "method": "files.read",
       "result": {
@@ -2203,7 +2247,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 22,
+    "id": 23,
     "reply": {
       "method": "files.diff",
       "result": {
@@ -2213,7 +2257,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 23,
+    "id": 24,
     "reply": {
       "method": "agents.list",
       "result": {
@@ -2356,14 +2400,14 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 24,
+    "id": 25,
     "reply": {
       "method": "agents.update"
     }
   },
   {
     "type": "reply",
-    "id": 25,
+    "id": 26,
     "reply": {
       "method": "agents.login",
       "result": {
@@ -2465,7 +2509,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 26,
+    "id": 27,
     "reply": {
       "method": "workflows.list",
       "result": [
@@ -2488,21 +2532,21 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 27,
+    "id": 28,
     "reply": {
       "method": "workflows.save"
     }
   },
   {
     "type": "reply",
-    "id": 28,
+    "id": 29,
     "reply": {
       "method": "workflows.delete"
     }
   },
   {
     "type": "reply",
-    "id": 29,
+    "id": 30,
     "reply": {
       "method": "update.check",
       "result": {
@@ -2515,7 +2559,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 30,
+    "id": 31,
     "reply": {
       "method": "link.get",
       "result": {
@@ -2531,7 +2575,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 31,
+    "id": 32,
     "reply": {
       "method": "link.get",
       "result": {
@@ -2547,7 +2591,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 32,
+    "id": 33,
     "reply": {
       "method": "link.get",
       "result": {
@@ -2560,7 +2604,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 33,
+    "id": 34,
     "reply": {
       "method": "link.set",
       "result": {
@@ -2571,7 +2615,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 34,
+    "id": 35,
     "reply": {
       "method": "link.set",
       "result": {
@@ -2581,21 +2625,21 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 35,
+    "id": 36,
     "reply": {
       "method": "link.deploy"
     }
   },
   {
     "type": "reply",
-    "id": 36,
+    "id": 37,
     "reply": {
       "method": "link.deploy.cancel"
     }
   },
   {
     "type": "reply",
-    "id": 37,
+    "id": 38,
     "reply": {
       "method": "mcp.list",
       "result": {
@@ -2617,7 +2661,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 38,
+    "id": 39,
     "reply": {
       "method": "mcp.save",
       "result": {
@@ -2628,7 +2672,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 39,
+    "id": 40,
     "reply": {
       "method": "mcp.check",
       "result": {
@@ -2640,7 +2684,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 40,
+    "id": 41,
     "reply": {
       "method": "skills.list",
       "result": {
@@ -2666,14 +2710,14 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 41,
+    "id": 42,
     "reply": {
       "method": "skills.update"
     }
   },
   {
     "type": "reply",
-    "id": 42,
+    "id": 43,
     "reply": {
       "method": "automations.list",
       "result": [
@@ -2701,7 +2745,7 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 43,
+    "id": 44,
     "reply": {
       "method": "automations.save",
       "result": {
@@ -2728,14 +2772,14 @@ export const frames: Frame[] = [
   },
   {
     "type": "reply",
-    "id": 44,
+    "id": 45,
     "reply": {
       "method": "automations.delete"
     }
   },
   {
     "type": "reply",
-    "id": 45,
+    "id": 46,
     "reply": {
       "method": "automations.run",
       "result": {

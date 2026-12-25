@@ -18,6 +18,7 @@ mod agents;
 mod automations;
 mod conn;
 mod goal;
+mod lean;
 mod mcp;
 mod socket;
 mod swarm;

@@ -111,11 +111,11 @@ export function defaultWorkflow(workflows: readonly Workflow[]): string | null {
   return (workflows.find((w) => w.default) ?? workflows[0])?.name ?? null;
 }
 
-/** The commands a new session of `agent` in `dir` offers before its own: those of the agent's latest session with commands in `dir`, else in any folder. */
-export function recentCommands(sessions: readonly Session[], agent: string | null, dir: string): readonly Command[] {
+/** The session whose commands a new one of `agent` in `dir` offers before its own: the agent's latest with commands in `dir`, else in any folder. */
+export function recentOffer(sessions: readonly Session[], agent: string | null, dir: string): Session | null {
   const latest = (list: readonly Session[]) => list.reduce<Session | null>((best, s) => (!best || s.active > best.active ? s : best), null);
-  const offered = sessions.filter((s) => s.agent === agent && s.commands?.length);
-  return (latest(offered.filter((s) => s.dir === dir)) ?? latest(offered))?.commands ?? [];
+  const offered = sessions.filter((s) => s.agent === agent && (s.commands?.length || s.offers !== undefined));
+  return latest(offered.filter((s) => s.dir === dir)) ?? latest(offered);
 }
 
 /** Resolves the active draft agent/model against currently enabled choices. */

@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import { Core, VERSION } from "./core";
-import { FakeCore, SESSION, session, until } from "./core.fake";
+import { FakeCore, type FakeLink, SESSION, session, until } from "./core.fake";
 import type { Session } from "../protocol/Session";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 
@@ -422,12 +422,12 @@ test("sessions.list is read page by page from the last id until Core says no mor
   core.run();
   await until(() => fake.listed.length === 1);
   const first = fake.listed[0];
-  expect(first.params).toEqual({});
+  expect(first.params).toEqual({ lean: true });
   first.link.push({ type: "reply", id: first.id, reply: { method: "sessions.list", result: { sessions: [session("a", "a"), session("b", "b")], more: true } } });
   await until(() => fake.listed.length === 2);
   expect(core.listed()).toBe(false);
   const second = fake.listed[1];
-  expect(second.params).toEqual({ after: "b" });
+  expect(second.params).toEqual({ after: "b", lean: true });
   second.link.push({ type: "reply", id: second.id, reply: { method: "sessions.list", result: { sessions: [session("c", "c")], more: false } } });
   await until(() => core.listed());
   expect(core.sessions().map((s) => s.id).sort()).toEqual(["a", "b", "c"]);
@@ -539,4 +539,50 @@ test("an automations push clears a failed list, and a list failure that crossed 
   core.close();
   expect(core.automationsError()).toBeNull();
   expect(core.automations()).toEqual([]);
+});
+
+test("a table of slash commands is held only while a session names it: one let go of is read again, and one that comes after its last session went is not taken in", async () => {
+  const fake = new FakeCore();
+  const asked: { link: FakeLink; id: number }[] = [];
+  const core = new Core(async () => {
+    const link = (await fake.dial()) as FakeLink;
+    const write = link.write.bind(link);
+    link.write = async (data: string) => {
+      const { id, method } = JSON.parse(data) as { id: number; method: string };
+      if (method === "session.commands") asked.push({ link, id });
+      else await write(data);
+    };
+    return link;
+  }, async () => {});
+  const of = (id: string, rev: number, offers?: string): Session => ({ ...session(id, id, rev), offers });
+  const tell = async (id: string, s: Session | null) => {
+    [...fake.links][0].push({ type: "session", id, session: s });
+    await until(() => (core.sessions().find((x) => x.id === id)?.rev ?? null) === (s?.rev ?? null));
+  };
+  const give = async (n: number, offers: string) => {
+    await until(() => asked.length === n);
+    asked[n - 1].link.push({ type: "reply", id: asked[n - 1].id, reply: { method: "session.commands", result: { offers, commands: [{ name: offers, description: "" }] } } });
+  };
+  fake.sessions = [of("a", 1, "X"), of("b", 1, "X")];
+  core.run();
+  await until(() => core.listed());
+  const names = (id: string) => core.commands(core.sessions().find((s) => s.id === id)!).map((c) => c.name);
+
+  const first = core.readCommands(of("a", 1, "X"));
+  await give(1, "X");
+  await first;
+  await tell("a", null);
+  expect(names("b")).toEqual(["X"]);
+  // Its last session offers another: gone with it, so it is read again when it is back.
+  await tell("b", of("b", 2, "Y"));
+  await tell("b", of("b", 3, "X"));
+  expect(names("b")).toEqual([]);
+  const late = core.readCommands(of("b", 3, "X"));
+  await until(() => asked.length === 2);
+  await tell("b", of("b", 4));
+  await give(2, "X");
+  await late;
+  await tell("b", of("b", 5, "X"));
+  expect(names("b")).toEqual([]);
+  core.close();
 });

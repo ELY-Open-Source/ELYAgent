@@ -3,6 +3,7 @@ import { readFile } from "fs/promises";
 import { homedir } from "os";
 import { connect } from "websocket";
 import type { AutomationEntry } from "../protocol/AutomationEntry";
+import type { Command } from "../protocol/Command";
 import type { Create } from "../protocol/Create";
 import type { DeployState } from "../protocol/DeployState";
 import type { Failure } from "../protocol/Failure";
@@ -311,6 +312,11 @@ export class Core {
   readonly deployRefused = signal<string | null>(null);
   /** When the deploy Core showed as this app's last `link.deploy` call went out had started. */
   private deployBefore: number | null = null;
+  /** The tables of slash commands read from this Core, by the name `offers` gives each; one name is one table in every session. */
+  private readonly tables = signal<ReadonlyMap<string, readonly Command[]>>(new Map());
+  /** Those being read, and how many reads have ended. */
+  private readonly asked = new Set<string>();
+  private readonly tableReads = signal(0);
   /** Pushes seen: a list reply that crossed a push is older than it. */
   private automationPushes = 0;
   private link: Link | null = null;
@@ -550,6 +556,39 @@ export class Core {
     return true;
   }
 
+  /** The slash commands `session` offers: those it came with, from a Core that sends them along, else the table it names once `readCommands` has read it. */
+  commands(session: Session): readonly Command[] {
+    return session.commands ?? (session.offers === undefined ? undefined : this.tables().get(session.offers)) ?? [];
+  }
+
+  /** Whether the table `session` names is on its way, asked of it or of another that names the same. */
+  readingCommands({ offers }: Pick<Session, "offers">): boolean {
+    this.tableReads();
+    return offers !== undefined && this.asked.has(offers);
+  }
+
+  /** Takes in `tables`, but for those no session names any more. */
+  private keepTables(tables: Iterable<[string, readonly Command[]]>): void {
+    const named = new Set(this.sessions().map((s) => s.offers));
+    const kept = new Map([...tables].filter(([name]) => named.has(name)));
+    if (kept.size !== this.tables().size) this.tables.set(kept);
+  }
+
+  /** Reads the table `session` names unless it is held or on its way; one that fails is read when asked for again. */
+  async readCommands({ id, offers }: Pick<Session, "id" | "offers">): Promise<void> {
+    if (offers === undefined || this.tables().has(offers) || this.asked.has(offers) || this.state() !== "open") return;
+    this.asked.add(offers);
+    try {
+      const got = await this.call("session.commands", { session: id });
+      this.keepTables([...this.tables(), [got.offers, got.commands]]);
+    } catch (e) {
+      console.warn(`core: reading the slash commands of ${id} failed: ${e}`);
+    } finally {
+      this.asked.delete(offers);
+      this.tableReads.set(this.tableReads() + 1);
+    }
+  }
+
   /** Creates a session while respecting concurrent delete or newer pushes so a deleted session is never re-inserted. */
   async create(req: Create): Promise<{ session: Session; live: boolean }> {
     const link = this.link;
@@ -692,7 +731,7 @@ export class Core {
           this.confirmed.delete(frame.id);
           this.forget();
           if (this.skipped().some((s) => s.id === frame.id)) this.skipped.set(this.skipped().filter((s) => s.id !== frame.id));
-          if (this.synced) this.sessions.set([...this.confirmed.values()]);
+          if (this.synced) this.publish();
         } else {
           this.applySession(frame.session);
         }
@@ -778,7 +817,13 @@ export class Core {
   /** Applies a single session update and publishes the confirmed list once this connection has synced. */
   private applySession(session: Session): void {
     if (!this.acceptSession(session)) return;
-    if (this.synced) this.sessions.set([...this.confirmed.values()]);
+    if (this.synced) this.publish();
+  }
+
+  /** Publishes the confirmed list and lets go of the tables of slash commands only sessions gone from it named. */
+  private publish(): void {
+    this.sessions.set([...this.confirmed.values()]);
+    this.keepTables(this.tables());
   }
 
   /** Merges every page of sessions from Core into `confirmed` and publishes it; list replies add or advance revisions and never remove sessions. */
@@ -786,7 +831,7 @@ export class Core {
     const link = this.link;
     let after: string | undefined;
     for (;;) {
-      const page = await this.call("sessions.list", after === undefined ? {} : { after });
+      const page = await this.call("sessions.list", after === undefined ? { lean: true } : { after, lean: true });
       if (this.link !== link) return;
       for (const s of page.sessions) this.acceptSession(s);
       const last = page.sessions[page.sessions.length - 1];
@@ -795,7 +840,7 @@ export class Core {
       after = last.id;
     }
     this.synced = true;
-    this.sessions.set([...this.confirmed.values()]);
+    this.publish();
   }
 
   /** Reads the thread after its last event until Core sends an empty page, one fill per thread at a time and one more waiting, until a thread is opened or left again; a view at its end that is far behind starts again from the newest page. False when it dropped the link. */

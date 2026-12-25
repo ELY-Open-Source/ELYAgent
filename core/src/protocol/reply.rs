@@ -2,11 +2,18 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::{Automation, ErrorKind, GitState, McpServer, Workflow};
-use crate::acp::Caps;
+use crate::acp::{Caps, Command};
 use crate::agents::{Catalog, Decl, Enabled, Found};
 use crate::check::{Checks, Fit};
 use crate::session::Meta;
 use crate::store::{Event, Turns};
+
+/// The slash commands a session offers now, and the name `Meta.offers` gives them.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+pub struct Offered {
+    pub offers: String,
+    pub commands: Vec<Command>,
+}
 
 /// The result of each request, tagged with its method.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -40,6 +47,8 @@ pub enum Reply {
     /// None after a write whose command succeeded when the state could not be read again.
     #[serde(rename = "session.git")]
     SessionGit(Option<GitState>),
+    #[serde(rename = "session.commands")]
+    SessionCommands(Offered),
     #[serde(rename = "dirs.list")]
     DirsList(Dirs),
     #[serde(rename = "thread.read")]

@@ -94,6 +94,17 @@ pub enum Frame {
     },
 }
 
+impl Frame {
+    /// Leaves the slash commands out of every session in it, for a connection that asked for them so; a reply missing here only goes out whole.
+    pub(crate) fn lean(&mut self) {
+        match self {
+            Self::Session { session: Some(m), .. } => m.lean(),
+            Self::Reply { reply: Reply::SessionCreate(m) | Reply::SessionGoal(m) | Reply::SessionConfig(m) | Reply::SessionSwarm(m) | Reply::SessionPermit(m) | Reply::SessionQueue(m) | Reply::SessionUpdate(m) | Reply::AutomationsRun(m), .. } => m.lean(),
+            _ => {}
+        }
+    }
+}
+
 fn is_zero(n: &u64) -> bool {
     *n == 0
 }

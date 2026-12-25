@@ -265,6 +265,7 @@ mod tests {
             status,
             retry_at: None,
             commands: Vec::new(),
+            offers: None,
             context: None,
             acp: None,
             base: None,

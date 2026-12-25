@@ -305,6 +305,7 @@ fn seed(root: &Path, id: &str, status: Status, goal: bool, events: &[Kind]) {
         status,
         retry_at: None,
         commands: Vec::new(),
+        offers: None,
         context: None,
         acp: Some("stub-1".into()),
         base: None,

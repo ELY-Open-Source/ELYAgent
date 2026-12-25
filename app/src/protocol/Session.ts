@@ -48,6 +48,10 @@ active: number, rev: number,
  */
 commands?: Array<Command>, 
 /**
+ * Names the table of `commands` where it is left out, for a frontend that asks for it with `session.commands`; the same table has the same name in every session. Never saved.
+ */
+offers?: string, 
+/**
  * The context window as the agent last reported it; saved with other metadata changes, cleared when a new agent starts.
  */
 context?: Window | null, 

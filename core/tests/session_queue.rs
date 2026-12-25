@@ -167,7 +167,7 @@ async fn full_queues_in_many_sessions_are_all_kept_and_listed_page_by_page() {
     }
     let (mut pages, mut after, mut listed) = (Vec::new(), None::<String>, Vec::new());
     loop {
-        let (page, more) = sessions.page(after.as_deref()).unwrap();
+        let (page, more) = sessions.page(after.as_deref(), false).unwrap();
         pages.push(serde_json::to_vec(&page).unwrap().len());
         after = page.last().map(|m| m.id.clone());
         listed.extend(page.into_iter().filter(|m| m.queue.len() == 1).map(|m| m.id));

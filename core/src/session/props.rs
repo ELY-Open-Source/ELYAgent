@@ -653,7 +653,7 @@ proptest! {
         let sessions = Sessions::open(&root, Settings::default()).unwrap();
         let (mut seen, mut after, mut pages) = (Vec::new(), None::<String>, 0);
         loop {
-            let (page, more) = sessions.page(after.as_deref()).unwrap();
+            let (page, more) = sessions.page(after.as_deref(), false).unwrap();
             pages += 1;
             prop_assert!(!page.is_empty() || (!more && seen.len() == sizes.len()), "an empty page only ends the list");
             let bytes: Vec<usize> = page.iter().map(|m| serde_json::to_vec(m).unwrap().len()).collect();

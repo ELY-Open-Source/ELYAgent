@@ -41,6 +41,9 @@ pub enum Call {
     /// Reads the session folder's branch and pull request, or commits, pushes or opens a pull request there.
     #[serde(rename = "session.git")]
     SessionGit(GitAct),
+    /// The slash commands of a session whose metadata came with `offers` in their place.
+    #[serde(rename = "session.commands")]
+    SessionCommands(Target),
     #[serde(rename = "dirs.list")]
     DirsList(DirsList),
     /// Also makes this thread the one whose new events are pushed to this connection.
@@ -132,6 +135,7 @@ impl Call {
             Self::SessionQueue(_) => "session.queue",
             Self::SessionUpdate(_) => "session.update",
             Self::SessionGit(_) => "session.git",
+            Self::SessionCommands(_) => "session.commands",
             Self::DirsList(_) => "dirs.list",
             Self::ThreadRead(_) => "thread.read",
             Self::ThreadTurns(_) => "thread.turns",
@@ -661,6 +665,10 @@ pub struct FollowupTurn {
 pub struct SessionsPage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<String>,
+    /// From this request on, every session sent on the connection has `offers` in place of `commands`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub lean: bool,
 }
 
 /// None lists the home folder; on Windows "" lists the drives.

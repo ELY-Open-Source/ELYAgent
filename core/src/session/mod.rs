@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -118,6 +119,10 @@ pub struct Meta {
     /// Slash commands the agent last offered for this session.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<acp::Command>,
+    /// Names the table of `commands` where it is left out, for a frontend that asks for it with `session.commands`; the same table has the same name in every session. Never saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub offers: Option<String>,
     /// The context window as the agent last reported it; saved with other metadata changes, cleared when a new agent starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<Window>,
@@ -163,6 +168,22 @@ pub struct Meta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub automation: Option<String>,
+}
+
+/// The name of a table of slash commands, from what it holds.
+pub(crate) fn offers(commands: &[acp::Command]) -> String {
+    let mut hasher = DefaultHasher::new();
+    commands.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+impl Meta {
+    /// Leaves the slash commands out, most of a session's bytes, and names them instead.
+    pub(crate) fn lean(&mut self) {
+        if !self.commands.is_empty() {
+            self.offers = Some(offers(&std::mem::take(&mut self.commands)));
+        }
+    }
 }
 
 /// How the main agent's permission requests are answered: approved, forwarded to the user, by read-only rules in the agent's plan mode if it has one, or approved in the agent's full access mode if it has one.
@@ -733,10 +754,13 @@ impl Sessions {
         metas
     }
 
-    /// The sessions after `after` in id order, up to LIST_PAGE_BYTES of JSON and at least one, and whether more follow.
-    pub fn page(&self, after: Option<&str>) -> serde_json::Result<(Vec<Meta>, bool)> {
+    /// The sessions after `after` in id order, up to LIST_PAGE_BYTES of JSON and at least one, their slash commands left out for `lean`, and whether more follow.
+    pub fn page(&self, after: Option<&str>, lean: bool) -> serde_json::Result<(Vec<Meta>, bool)> {
         let (mut page, mut bytes) = (Vec::new(), 0);
-        for meta in self.list().into_iter().filter(|m| after.is_none_or(|a| m.id.as_str() > a)) {
+        for mut meta in self.list().into_iter().filter(|m| after.is_none_or(|a| m.id.as_str() > a)) {
+            if lean {
+                meta.lean();
+            }
             let size = serde_json::to_vec(&meta)?.len();
             if !page.is_empty() && bytes + size > LIST_PAGE_BYTES {
                 return Ok((page, true));
@@ -745,6 +769,11 @@ impl Sessions {
             page.push(meta);
         }
         Ok((page, false))
+    }
+
+    /// The slash commands the session's agent last offered.
+    pub fn commands(&self, id: &str) -> Result<Vec<acp::Command>, SessionError> {
+        Ok(self.lock().get(id).ok_or_else(|| SessionError::NotFound(id.to_owned()))?.meta.commands.clone())
     }
 
     /// The directory and diff base of a session, for the file views.
@@ -790,6 +819,7 @@ impl Sessions {
             status: Status::Waiting,
             retry_at: None,
             commands: Vec::new(),
+            offers: None,
             context: None,
             acp: None,
             base,

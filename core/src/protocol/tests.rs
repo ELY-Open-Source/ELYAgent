@@ -18,9 +18,9 @@ fn requests_without_params_parse_with_or_without_the_key() {
         assert_eq!(serde_json::from_str::<Request>(text).unwrap(), Request { id: 3, call: Call::WorkflowsList });
     }
     let first: Request = serde_json::from_str(r#"{"id":3,"method":"sessions.list","params":{}}"#).unwrap();
-    assert_eq!(first.call, Call::SessionsList(SessionsPage { after: None }));
+    assert_eq!(first.call, Call::SessionsList(SessionsPage { after: None, lean: false }));
     let next: Request = serde_json::from_str(r#"{"id":3,"method":"sessions.list","params":{"after":"s1"}}"#).unwrap();
-    assert_eq!(next.call, Call::SessionsList(SessionsPage { after: Some("s1".into()) }));
+    assert_eq!(next.call, Call::SessionsList(SessionsPage { after: Some("s1".into()), lean: false }));
     let call: Request = serde_json::from_str(r#"{"id":4,"method":"agents.update","params":{"op":"enable","id":"claude","on":true}}"#).unwrap();
     assert_eq!(call.call, Call::AgentsUpdate(AgentChange::Enable { id: "claude".into(), on: true }));
     assert_eq!(call.call.method(), "agents.update");

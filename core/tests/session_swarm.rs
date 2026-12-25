@@ -91,7 +91,7 @@ impl Ws {
     async fn wait_status(&mut self, sid: &str, want: &str) -> Value {
         let t0 = Instant::now();
         loop {
-            let list = self.ok(Call::SessionsList(SessionsPage { after: None })).await;
+            let list = self.ok(Call::SessionsList(SessionsPage { after: None, lean: false })).await;
             if let Some(m) = list["sessions"].as_array().unwrap().iter().find(|m| m["id"] == sid && m["status"] == want) {
                 return m.clone();
             }
