@@ -4,10 +4,16 @@ import { Flow } from "../flow/Flow";
 import { ThreadView } from "../net/core";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 
+/** `calls`: tool calls alone, of four events each; `subagent`: the same under one call that goes on. */
+let shape = "mixed";
 /** A thread of long turns: text and thoughts in chunks, then tool calls of three updates each. */
 function event(i: number): ThreadEvent {
   const [seq, at, k] = [i + 1, i * 10, i % 20];
   if (i % 5000 === 0) return { seq, at, type: "user", text: `q${i}`, turn: i / 5000 + 1 } as ThreadEvent;
+  if (shape !== "mixed") {
+    if (shape === "subagent" && i % 5000 === 1) return { seq, at, type: "tool", id: `task${Math.floor(i / 5000)}`, kind: "other", title: "Task", status: "in_progress" } as ThreadEvent;
+    return { seq, at, type: "tool", id: `t${i >> 2}`, kind: "read", title: "Read a.rs", status: i % 4 === 3 ? "completed" : "in_progress", ...(shape === "subagent" ? { parent: `task${Math.floor(i / 5000)}` } : {}) } as ThreadEvent;
+  }
   if (k < 8) return { seq, at, type: "text", text: "word " } as ThreadEvent;
   if (k < 11) return { seq, at, type: "thought", text: "hm " } as ThreadEvent;
   return { seq, at, type: "tool", id: `t${Math.floor(i / 20)}-${k >> 2}`, kind: "read", title: "Read a.rs", status: "completed" } as ThreadEvent;
@@ -33,7 +39,8 @@ async function stream(from: number, n: number): Promise<string> {
 }
 
 void Storage.getItem("events").then(async (count) => {
-  const n = Number(count);
+  const [n, kind] = [parseInt(count!, 10), count!.split(" ")[1]];
+  if (kind) shape = kind;
   view.page(Array.from({ length: n }, (_, i) => event(i)));
   const t = performance.now();
   shown.set(true);
@@ -42,7 +49,7 @@ void Storage.getItem("events").then(async (count) => {
   const open = performance.now() - t;
   const first = await stream(n, 60);
   await new Promise((next) => setTimeout(next, 2000));
-  done.set(`DONE ${n}: open ${open.toFixed(0)} ms | first ${first} | then ${await stream(n + 60, 300)}`);
+  done.set(`DONE ${n} ${shape}: open ${open.toFixed(0)} ms | first ${first} | then ${await stream(n + 60, 300)}`);
 });
 
 mount(() => (

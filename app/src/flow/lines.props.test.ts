@@ -5,8 +5,8 @@ import type { ThreadEvent } from "../protocol/ThreadEvent";
 import { tally as counts } from "../tally";
 import { Toggles } from "./Calls";
 import { Arrivals } from "./Entry";
-import { type Call, type Calls, type Now, flat, Lines, seqAt, SPAN, tally, timeOf, under } from "./lines";
-import { BlockCache, blocks, ENDED, isOpener, rows, startSeq, trimAt, type Block, type Row } from "./model";
+import { type Call, type Calls, type Now, failures, flat, Lines, seqAt, SPAN, tally, timeOf, under } from "./lines";
+import { BlockCache, blocks, ENDED, RowCache, isOpener, rows, startSeq, trimAt, type Block, type Row } from "./model";
 
 /** A thread mostly of calls, some run at the same time and end later, with replies, thoughts, plans and new turns between; its first seq is `from`. */
 function thread(rng: Rng, n: number, from: number): ThreadEvent[] {
@@ -36,7 +36,7 @@ function thread(rng: Rng, n: number, from: number): ThreadEvent[] {
   return out;
 }
 
-const CLOSED = { state: 0, opened: () => false, keep: () => {}, apart: () => false, shows: () => false } satisfies Partial<Now>;
+const CLOSED = { state: 0, details: 0, pinned: () => [], opened: () => false, keep: () => {}, apart: () => false, shows: () => false } satisfies Partial<Now>;
 const failed = (calls: readonly Call[]) => calls.filter((c) => c.tool.status === "failed").length;
 const isCalls = (l: { type: string }): l is Calls => l.type === "calls";
 
@@ -219,42 +219,70 @@ test("a subagent's calls show under the call that started it once that is open, 
   expect(of(2, [])).toEqual({ keys: ["tool:3", "text:4", "calls:tool:5"], a: "tool:3", c: "calls:tool:5" });
 });
 
-test("A119 property: going on from where nothing changed lays out what starting over does, as events stream in, turns start and end, rows are dropped and lines and calls are opened and closed", async () => {
-  const seen = counts("went on", "went on from the start of a turn", "went on past an open line", "went on in a run longer than a span", "started over");
-  await forAll(300, (rng, log) => {
-    const all = thread(rng, rng.int(20, 170), rng.pick([1, SPAN - 60]));
+test("A119 property: going on from where nothing changed lays out what starting over does, as events stream in, turns start and end, rows are dropped and read back and lines and calls are opened and closed; rows can be dropped down to the same event, and no more is kept than of the rows held", async () => {
+  const seen = counts("rows were dropped", "rows were read back", "a call read back holds one that holds others", "some rows could go", "went on", "went on in a thread with subagents", "went on from the start of a turn", "went on past an open line", "went on in a run longer than a span", "started over");
+  await forAll(200, (rng, log) => {
+    const all = rng.bool() ? family(rng, 4) : thread(rng, rng.int(20, 170), rng.pick([1, SPAN - 60]));
     const cache = new BlockCache();
+    const drawing = new RowCache();
     const [quick, full] = [new Lines(), new Lines()];
     const inner = quick as unknown as { resume: (...a: unknown[]) => { row: number } | undefined };
     const resume = inner.resume.bind(quick);
     const went: ({ row: number } | undefined)[] = [];
     inner.resume = (...a) => (went.push(resume(...a)), went.at(-1));
-    let [drawn, lo]: [Row[], number] = [[], 0];
+    let [drawn, lo]: [readonly Row[], number] = [[], 0];
     const toggles = new Toggles();
     let head = NO_HEAD;
     for (let hi = 1; hi <= all.length; hi++) {
-      if (hi - lo > 40 && rng.int(0, 30) === 0) [lo, head] = [lo + 20, headAfter(head, all.slice(lo, lo + 20))];
+      const was = lo;
+      if (hi - lo > 40 && rng.int(0, 30) === 0) lo += 20;
+      else if (lo > 0 && rng.int(0, 10) === 0) lo = Math.max(0, lo - rng.int(1, 30));
+      if (lo !== was) head = headAfter(NO_HEAD, all.slice(0, lo));
       const events = all.slice(lo, hi);
-      drawn = rows(cache.update(events, head), drawn, head);
+      const list = cache.update(events, head);
+      drawn = drawing.update(list, cache.grown, head);
       const running = rng.int(0, 15) > 0;
       const now = { events, running, ...toggles.asked() };
-      const a = quick.lay(drawn, now);
+      const a = quick.lay(drawn, now, drawing.delta);
       (full as unknown as { prior: null }).prior = null;
       const b = full.lay(drawn, now);
       const from = went.at(-1);
       log.push(`${lo}-${hi} ${running} from ${from?.row}`);
-      const plain = (l: typeof a) => JSON.stringify([l.lines, l.latest, [...l.answers], [...l.under].sort(), [...l.below].sort(), [...l.home()]]);
+      const plain = (l: typeof a) => JSON.stringify([l.lines, l.latest, [...l.answers], [...l.under].sort(), [...l.below].sort(), [...l.home()].sort()]);
       expect(plain(a) === plain(b)).toBe(true);
+      const at = rng.int(0, drawn.length - 1);
+      const cut = (l: typeof a) => trimAt(list, drawn, flat(drawn, l.lines, l.home().get(drawn[at]?.key) ?? 0));
+      expect(cut(a)).toBe(cut(b));
+      seen.saw("some rows could go", cut(a) !== null);
+      const calls = drawn.filter((r): r is Call => r.type === "tool");
+      const { nest, names, kept } = quick as unknown as { nest: { ids: Map<string, unknown[]>; starters: Map<string, string> } | null; names: Map<string, string>; kept: Map<string, unknown> };
+      if (nest) {
+        const own = new Map<string, number>();
+        for (const c of calls) own.set(c.tool.id, (own.get(c.tool.id) ?? 0) + 1);
+        const started = new Set([...a.inside.values()].flatMap((kids) => kids.calls.map((c) => c.key)));
+        expect([nest.ids.size, [...nest.ids].every(([id, list]) => list.length === own.get(id))]).toEqual([own.size, true]);
+        expect([nest.starters.size, [...nest.starters.keys()].every((k) => started.has(k))]).toEqual([started.size, true]);
+      }
+      const [held, laid] = [new Set(calls.map((c) => c.key)), new Set(a.lines.map((l) => l.key))];
+      expect([[...names.keys()].every((k) => held.has(k)), [...kept.keys()].every((k) => laid.has(k))]).toEqual([true, true]);
+      seen.saw("rows were dropped", lo > was);
+      seen.saw("rows were read back", lo < was);
+      seen.saw("a call read back holds one that holds others", lo < was && calls.some((c) => c.first <= was && (a.inside.get(c.key)?.calls ?? []).some((k) => a.inside.has(k.key))));
       expect(a.latest).toBe(a.lines.findLastIndex((l) => l.type !== "calls" && l.type !== "worked" && isOpener(l)));
       const row = from?.row ?? 0;
       seen.saw("went on from the start of a turn", row > 0 && row < drawn.length && isOpener(drawn[row]));
+      for (const l of a.lines) if (l.type === "tool") expect(failures(a.inside, l)).toBe(failed(under(b.inside, l)));
       seen.saw(from ? "went on" : "started over", true);
+      seen.saw("went on in a thread with subagents", row > 0 && a.inside.size);
       seen.saw("went on past an open line", row > 0 && a.lines.some((l) => isCalls(l) && l.open && l.calls[0].first < startSeq(drawn[row - 1] as Block)));
       seen.saw("went on in a run longer than a span", row > 0 && drawn[row - 1].type === "tool");
       if (rng.int(0, 12) === 0) {
         const line = rng.pick(a.lines);
-        if (isCalls(line)) toggles.toggleLine(line, []);
-        else if (line.type === "tool") toggles.pin(line);
+        if (isCalls(line)) toggles.toggleLine(line, line.calls.flatMap((c) => under(b.inside, c)));
+        else if (line.type === "tool" && !toggles.shows(line)) {
+          toggles.pin(line);
+          toggles.opened(toggles.keyFor(line));
+        }
       }
     }
   });
@@ -362,7 +390,7 @@ test("A119 property: whatever streams in, is dropped and is read back, what the 
           if (l.open) for (const c of l.calls) lined.add(c.first);
         } else if (l.type === "tool") {
           const n = failed(below(l));
-          expect([l.key, failed(under(inside, l))]).toEqual([l.key, n]);
+          expect([l.key, failures(inside, l)]).toEqual([l.key, n]);
           seen.saw("a hidden failure under a call", n > 0 && !toggles.shows(l));
         }
       }

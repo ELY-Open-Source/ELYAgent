@@ -257,7 +257,7 @@ test("T205: rows far above the viewport are dropped as a thread grows, the shown
   expect(inView(app, `text:line ${first - 1}`)).toBe(true);
 });
 
-test("T133 T27①: reaching the top while Core is away reads a page once it is back, even after scrolling down", async () => {
+test("T133 T27①: a list scrolled down out of reach of the top it came to while Core was away reads nothing once it is back, and a page on coming near again", async () => {
   const app = await open("./Flow.fixture.tsx", { ...VIEW, storage: { scenario: "long-offline" } });
   await app.waitFor("text:message 60");
   for (let i = 0; i < 20 && !inView(app, "text:message 31"); i++) await app.wheel("id:flow", { y: -1000 });
@@ -266,6 +266,9 @@ test("T133 T27①: reaching the top while Core is away reads a page once it is b
   expect(inView(app, "text:message 31")).toBe(false);
   expect(app.shows("text:older:0")).toBe(true);
   await app.press("id:reconnect");
+  await app.wait(300);
+  expect(app.shows("text:older:0")).toBe(true);
+  for (let i = 0; i < 20 && app.shows("text:older:0"); i++) await app.wheel("id:flow", { y: -300 });
   await app.waitFor("text:older:1");
 });
 

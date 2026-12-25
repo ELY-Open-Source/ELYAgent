@@ -7,7 +7,7 @@ import { duration, NUDGE, nudge, slide, tactile } from "../ui/motion";
 import { Shimmer } from "../ui/running";
 import { icon, radius, row as rows, space, type } from "../ui/tokens";
 import { duration as took, titleIsCommand, toolFacts, toolGlyph, toolTitle, toolView, type Block, type Clip, type ToolFacts, type Took } from "./model";
-import { failures, tally, type Call, type Calls, type Now } from "./lines";
+import { tally, type Call, type Calls, type Now } from "./lines";
 
 export const FADE = 150;
 /** Space between a block's own parts. */
@@ -29,9 +29,13 @@ class Marked {
     this.seqs.set(id, [...(this.seqs.get(id) ?? []), seq]);
   }
 
+  ids = () => this.seqs.keys();
+
   /** Forgets this call, not another of its id. */
   drop({ tool, first, last }: Call): void {
-    this.seqs.set(tool.id, (this.seqs.get(tool.id) ?? []).filter((n) => n < first || n > last));
+    const left = (this.seqs.get(tool.id) ?? []).filter((n) => n < first || n > last);
+    if (left.length) this.seqs.set(tool.id, left);
+    else this.seqs.delete(tool.id);
   }
 }
 
@@ -57,14 +61,16 @@ export class Toggles {
   shows = (call: Call): boolean => this.open().has(this.keyFor(call));
 
   /** What laying out the lines asks about what the user opened. */
-  asked(): Pick<Now, "opened" | "keep" | "apart" | "shows" | "state"> {
+  asked(): Pick<Now, "opened" | "keep" | "apart" | "pinned" | "shows" | "state" | "details"> {
     return {
       state: this.turned(),
+      details: this.open(),
       opened: (call) => this.lined.of(call) !== undefined,
       keep: (calls) => {
         for (const c of calls) if (this.lined.of(c) === undefined) this.lined.add(c.tool.id, c.last);
       },
       apart: (call) => this.pins.of(call) !== undefined,
+      pinned: this.pins.ids,
       shows: this.shows,
     };
   }
@@ -241,7 +247,7 @@ function ToolDetail(props: { tool: () => Tool; at: string; toggles: Toggles }) {
 
 function Chevron(props: { open: () => boolean }) {
   return (
-    <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center", rotate: props.open() ? "0deg" : "-90deg", ...tactile("transform") }}>
+    <View style={{ width: icon.box, height: icon.box, alignItems: "center", justifyContent: "center", rotate: props.open() ? "0deg" : "-90deg" }}>
       <Icon glyph="chevronDown" variant="muted" size="small" label={null} />
     </View>
   );
@@ -303,7 +309,7 @@ export function CallsBlock(props: { line: () => Calls; onToggle: () => void }) {
   );
 }
 
-export function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; live: () => boolean; under: () => boolean; subs: () => readonly Call[]; onToggle: (change: () => void) => void }) {
+export function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; live: () => boolean; under: () => boolean; subs: () => readonly Call[]; failed: () => number; onToggle: (change: () => void) => void }) {
   const tool = () => props.block().tool;
   const id = () => tool().id;
   const at = () => props.toggles.keyFor(props.block());
@@ -321,7 +327,7 @@ export function ToolBlock(props: { block: BlockOf<"tool">; toggles: Toggles; liv
   const title = () => toolTitle(tool(), t(`tool.kind.${tool().kind ?? "other"}` as const));
   const status = () => tool().status;
   const facts = computed(() => toolFacts(props.block()));
-  const failed = computed(() => failures(props.subs()));
+  const { failed } = props;
   const titleText = () => (
     <Text testID={`tool-title:${id()}`} class="text-foreground" style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontSize: type.small.size, lineHeight: type.small.line, ...(titleIsCommand(tool()) ? { fontFamily: token("font-mono") } : null) }}>
       {title()}

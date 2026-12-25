@@ -1,9 +1,10 @@
 import { expect, test } from "nsh/test";
 import { headAfter, NO_HEAD } from "../net/core";
 import { forAll, type Rng } from "../prop";
+import { tally } from "../tally";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { Tool } from "../protocol/Tool";
-import { BlockCache, blocks, clip, CLIP_CHARS, CLIP_LINES, DIFF_CELLS, DIFF_LINES, isOpener, rows, toolFacts, toolTitle, toolView, trimAt, type Block, type Row } from "./model";
+import { BlockCache, blocks, clip, CLIP_CHARS, CLIP_LINES, DIFF_CELLS, DIFF_LINES, isOpener, RowCache, rows, toolFacts, toolTitle, toolView, trimAt, type Block, type Row } from "./model";
 
 /** A thread of random events: user messages open numbered turns (or none, as in old threads), a running status may open a retry turn; a call's first event has a title, or a request for permission with one comes first; its updates have none, also those that come in a later turn. */
 function thread(rng: Rng, n: number): ThreadEvent[] {
@@ -87,6 +88,37 @@ test("I59 property: BlockCache over any appends, prepends and trims equals block
   });
 });
 
+test("I59 property: rows laid out on from the last ones are those of the whole list laid out anew, and as many of them at the start stay as it tells", async () => {
+  const seen = tally("went on", "went on with the turn's start dropped", "went on past a plan", "a plan moved", "a call far up changed", "laid out anew");
+  await forAll(1500, (rng, log) => {
+    const all = thread(rng, rng.int(5, 90));
+    const cache = new BlockCache();
+    const cached = new RowCache();
+    let [lo, hi, head] = [0, 0, NO_HEAD];
+    let whole: Row[] = [];
+    while (hi < all.length) {
+      hi = Math.min(all.length, hi + rng.pick([1, 1, 2, 7]));
+      if (hi - lo > 20 && rng.int(0, 12) === 0) [lo, head] = [lo + 10, headAfter(head, all.slice(lo, lo + 10))];
+      const list = cache.update(all.slice(lo, hi), head);
+      const was = cached.rows;
+      whole = rows(list, whole, head);
+      const now = cached.update(list, cache.grown, head);
+      log.push(`${lo}-${hi}`);
+      expect(JSON.stringify(now)).toBe(JSON.stringify(whole));
+      const { from, same } = cached.delta;
+      expect([from === was, now.slice(0, same).every((r, i) => r === was[i])]).toEqual([true, true]);
+      expect(cached.cards).toEqual(now.filter((r) => r.type === "changes"));
+      const on = cache.grown !== null && cached.on;
+      seen.saw(on ? "went on" : "laid out anew", true);
+      seen.saw("went on with the turn's start dropped", on && !now.some(isOpener));
+      seen.saw("went on past a plan", on && now.slice(0, same).some((r, i) => r.type === "plan" && !now.slice(i).some(isOpener)));
+      seen.saw("a plan moved", on && was.findLastIndex((r) => r.type === "plan") >= 0 && was.findLastIndex((r) => r.type === "plan") < now.findLastIndex((r) => r.type === "plan"));
+      seen.saw("a call far up changed", on && same < was.length - 4);
+    }
+  });
+  seen.all();
+});
+
 test("I59 property: dropping the events before trimAt leaves the shown row asked about and every row below it as they were", async () => {
   let cuts = 0;
   await forAll(3000, (rng, log) => {
@@ -106,7 +138,7 @@ test("I59 property: dropping the events before trimAt leaves the shown row asked
 });
 
 test("I59 property (B754): after rows were dropped anywhere, whatever comes later leaves the rows from there on as in the thread with nothing dropped, and no row is a call without a title", async () => {
-  const tally = { cut: 0, late: 0, "late in a later turn": 0, "asked first": 0, "plan below the cut": 0, "named again once dropped": 0 };
+  const met = { cut: 0, late: 0, "late in a later turn": 0, "asked first": 0, "plan below the cut": 0, "named again once dropped": 0 };
   await forAll(4000, (rng, log) => {
     const all = thread(rng, rng.int(2, 80));
     const at = rng.int(1, all.length - 1);
@@ -115,7 +147,7 @@ test("I59 property (B754): after rows were dropped anywhere, whatever comes late
     const seq = trimAt(early, shown, rng.int(0, shown.length - 1));
     log.push(`trim before ${seq} at ${at}`, JSON.stringify(all));
     if (seq === null) return;
-    tally.cut++;
+    met.cut++;
     const head = headAfter(NO_HEAD, all.slice(0, seq - 1));
     const cache = new BlockCache();
     cache.update(all.slice(seq - 1, at), head);
@@ -127,20 +159,20 @@ test("I59 property (B754): after rows were dropped anywhere, whatever comes late
     const alone = left.filter((r) => r.type === "tool" && !whole.some((w) => w.key === r.key)) as Extract<Row, { type: "tool" }>[];
     for (const r of alone) expect(whole.some((w) => w.type === "tool" && w.tool.id === r.tool.id && w.first < seq && w.last >= r.last)).toBe(true);
     const rest = (list: Row[]) => (alone.length ? list.filter((r) => r.type !== "plan" && !alone.includes(r as (typeof alone)[number])).map((r) => ("called" in r ? { ...r, called: undefined } : r)).map((r) => JSON.stringify(r)) : list);
-    if (alone.length) tally["named again once dropped"]++;
+    if (alone.length) met["named again once dropped"]++;
     if (from >= 0) expect(rest(left.slice(start))).toEqual(rest(whole.slice(from)));
     expect(left.filter((r) => r.type === "tool" && r.tool.title == null)).toEqual([]);
     const gone = whole.slice(0, Math.max(from, 0)).flatMap((r) => (r.type === "tool" && r.last > at ? [r] : []));
-    if (gone.length) tally.late++;
-    if (gone.some((r) => all.slice(r.first, r.last).some((e) => e.type === "user"))) tally["late in a later turn"]++;
-    if (left.some((r) => r.type === "tool" && all[r.first - 1].type === "permission" && r.last > r.first)) tally["asked first"]++;
-    if (gone.length && whole.slice(from).some((r) => r.type === "plan")) tally["plan below the cut"]++;
+    if (gone.length) met.late++;
+    if (gone.some((r) => all.slice(r.first, r.last).some((e) => e.type === "user"))) met["late in a later turn"]++;
+    if (left.some((r) => r.type === "tool" && all[r.first - 1].type === "permission" && r.last > r.first)) met["asked first"]++;
+    if (gone.length && whole.slice(from).some((r) => r.type === "plan")) met["plan below the cut"]++;
   });
-  for (const [name, n] of Object.entries(tally)) expect([name, n > 20]).toEqual([name, true]);
+  for (const [name, n] of Object.entries(met)) expect([name, n > 20]).toEqual([name, true]);
 });
 
 test("I59 property: a call's row holds the title, kind, status and input its tool events gave last, over what a request for permission that came first gave; a later request changes none of them; a named event starts a new row only when the call is not there or ended in an earlier turn", async () => {
-  const tally = { "named after its request": 0, "named again in a later turn before it ended": 0, "new after it ended": 0 };
+  const met = { "named after its request": 0, "named again in a later turn before it ended": 0, "new after it ended": 0 };
   await forAll(1500, (rng, log) => {
     const all = thread(rng, rng.int(2, 60));
     log.push(JSON.stringify(all));
@@ -153,21 +185,21 @@ test("I59 property: a call's row holds the title, kind, status and input its too
       const was = calls.findLast((c) => c.tool.id === said.id);
       const ended = was?.tool.status === "completed" || was?.tool.status === "failed";
       if (said.title && (!was || (was.turn < turn && ended))) {
-        if (was) tally["new after it ended"]++;
+        if (was) met["new after it ended"]++;
         calls.push({ first: e.seq, turn, asked: e.type === "permission", tool: said });
       } else if (was && e.type === "tool") {
-        if (said.title && was.asked) tally["named after its request"]++;
-        if (said.title && was.turn < turn) tally["named again in a later turn before it ended"]++;
+        if (said.title && was.asked) met["named after its request"]++;
+        if (said.title && was.turn < turn) met["named again in a later turn before it ended"]++;
         for (const [k, v] of Object.entries(said)) if (v !== undefined) was.tool[k] = v;
       }
     }
     expect(blocks(all).flatMap((b) => (b.type === "tool" ? [[b.first, b.tool]] : []))).toEqual(calls.map((c) => [c.first, c.tool]));
   });
-  for (const [name, n] of Object.entries(tally)) expect([name, n > 20]).toEqual([name, true]);
+  for (const [name, n] of Object.entries(met)) expect([name, n > 20]).toEqual([name, true]);
 });
 
 test("I59 property: as events come, the plan of a turn moves among the rows there only when a new call or thought starts, never back up", async () => {
-  const tally = { moved: 0, updated: 0 };
+  const met = { moved: 0, updated: 0 };
   await forAll(1500, (rng, log) => {
     const all = thread(rng, rng.int(2, 60));
     log.push(JSON.stringify(all));
@@ -179,12 +211,12 @@ test("I59 property: as events come, the plan of a turn moves among the rows ther
       const step = now.length > was.length && ["tool", "thought"].includes(now.at(-1)!.type);
       if (!step) expect([n, there]).toEqual([n, before]);
       else for (const [i, key] of before.entries()) if (key.startsWith("plan:")) expect([n, there.indexOf(key) >= i]).toEqual([n, true]);
-      if (there.join() !== before.join()) tally.moved++;
-      if (all[n - 1].type === "tool" && now.length === was.length && now.some((b) => b.type === "plan")) tally.updated++;
+      if (there.join() !== before.join()) met.moved++;
+      if (all[n - 1].type === "tool" && now.length === was.length && now.some((b) => b.type === "plan")) met.updated++;
       was = now;
     }
   });
-  for (const [name, n] of Object.entries(tally)) expect([name, n > 20]).toEqual([name, true]);
+  for (const [name, n] of Object.entries(met)) expect([name, n > 20]).toEqual([name, true]);
 });
 
 /** The changes row each tool call's turn shows, by the seq of the call's latest event (a page may cut a call's updates from its start). */

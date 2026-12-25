@@ -1,4 +1,4 @@
-//! The app's fonts and how each platform gets them. IBM Plex Sans SC carries a line gap of a whole em, which CoreText adds to a set line height, so the lines of a text stood 13 pt too far apart; Apple platforms get the shipped files with that gap set to 0 in memory, as a changed file could not be shipped under the font's reserved name.
+//! The app's fonts and how each platform gets them. IBM Plex Sans SC carries a line gap of a whole em, which CoreText adds to a set line height, so the lines of a text stood 13 pt too far apart; Apple platforms get the shipped files with that gap set to 0 as the app starts (NSH registers that copy from the temporary folder), as a changed file could not be shipped under the font's reserved name.
 use nsh_core::element::{AssetFile, Registry};
 use nsh_core::platform::Os;
 use std::sync::LazyLock;

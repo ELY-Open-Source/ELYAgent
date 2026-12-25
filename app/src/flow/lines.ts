@@ -41,8 +41,8 @@ export type Laid = {
   under: ReadonlySet<string>;
   /** The place in `lines` of each row, or of the closed line or call that holds it, and of each line's own key; made when asked for. */
   home: () => ReadonlyMap<string, number>;
-  /** The calls subagents made, by the key of the call that started them. */
-  inside: ReadonlyMap<string, readonly Call[]>;
+  /** What subagents did, by the key of the call that started them. */
+  inside: Inside;
 };
 
 export type Now = {
@@ -51,12 +51,16 @@ export type Now = {
   running: boolean;
   /** Another value whenever a line was opened or closed. */
   state: unknown;
+  /** Another value whenever `shows` may answer differently. */
+  details: unknown;
   /** The call was in a line the user opened. */
   opened: (call: Call) => boolean;
   /** These calls are in an open line, which `opened` is to tell from now on, also once they were dropped and read back. */
   keep: (calls: readonly Call[]) => void;
   /** The user opened this call by itself, so it stays out of a closed line or call. */
   apart: (call: Call) => boolean;
+  /** The ids of the calls `apart` tells of. */
+  pinned: () => Iterable<string>;
   /** The call shows its details, and with them the calls a subagent made under it. */
   shows: (call: Call) => boolean;
 };
@@ -66,57 +70,148 @@ type Mark = { row: number; line: number };
 /** What may follow a turn's closing answer. */
 const isTail = (r: Row) => r.type === "changes" || r.type === "done" || r.type === "error" || r.type === "plan";
 
-const NONE: ReadonlyMap<string, readonly Call[]> = new Map();
+/** The calls made under one, how many of them failed, and those that run or started others, by key. */
+type Kids = { calls: readonly Call[]; failed: number; going: ReadonlyMap<string, Call> };
+export type Inside = ReadonlyMap<string, Kids>;
 
 /** All calls made under `call`, by its subagent and by those that one started. */
-export const under = (inside: ReadonlyMap<string, readonly Call[]>, call: Call): readonly Call[] => (inside.get(call.key) ?? []).flatMap((c) => [c, ...under(inside, c)]);
-export const failures = (calls: readonly Call[]): number => calls.filter((c) => c.tool.status === "failed").length;
+export const under = (inside: Inside, call: Call): readonly Call[] => (inside.get(call.key)?.calls ?? []).flatMap((c) => [c, ...under(inside, c)]);
 
-/** The rows without the calls a subagent made, and those by the key of the call that started it, in order; one whose starter is not held stays a row. */
-function nest(all: readonly Row[]): { rows: readonly Row[]; inside: ReadonlyMap<string, readonly Call[]> } {
-  if (!all.some((r) => r.type === "tool" && r.tool.parent)) return { rows: all, inside: NONE };
-  const inside = new Map<string, Call[]>();
-  const latest = new Map<string, Call>();
-  const rows = all.filter((r) => {
-    if (r.type !== "tool") return true;
-    const parent = r.tool.parent ? latest.get(r.tool.parent) : undefined;
-    latest.set(r.tool.id, r);
-    if (!parent) return true;
-    const its = inside.get(parent.key);
-    if (its) its.push(r);
-    else inside.set(parent.key, [r]);
-    return false;
-  });
-  return { rows, inside };
+/** How many of the calls made under `call` failed. */
+export function failures(inside: Inside, call: Call): number {
+  const kids = inside.get(call.key);
+  if (!kids) return 0;
+  let n = kids.failed;
+  for (const c of kids.going.values()) n += failures(inside, c);
+  return n;
+}
+
+/** The rows without the calls a subagent made, which stand under the call that started it; one whose starter is not held stays a row. Laid out on from the first row that differs. */
+class Nest {
+  private all: readonly Row[] = [];
+  rows: readonly Row[] = [];
+  inside: Inside = new Map();
+  /** The calls of each id so far with their starters' keys, the latest last. */
+  private ids = new Map<string, { call: Call; parent: string | null }[]>();
+
+  /** The key of the call that started each call a subagent made, by its key. */
+  private starters = new Map<string, string>();
+
+  /** Takes `all`, whose first `same` rows are those taken before; returns how many of its rows at the start stand as before. */
+  update(all: readonly Row[], same: number): number {
+    const rows = this.rows.slice();
+    const inside = new Map(this.inside);
+    type Draft = { calls: Call[]; failed: number; going: Map<string, Call> };
+    const mine = new Map<string, Draft>();
+    let first = Infinity;
+    const change = (key: string, by: (kids: Draft) => void) => {
+      const was = inside.get(key);
+      const kids = mine.get(key) ?? { calls: was?.calls.slice() ?? [], failed: was?.failed ?? 0, going: new Map(was?.going) };
+      mine.set(key, kids);
+      by(kids);
+    };
+    const starts = (key: string) => (mine.get(key) ?? inside.get(key))?.calls.length;
+    const failed = (c: Call) => Number(c.tool.status === "failed");
+    for (let i = this.all.length - 1; i >= same; i--) {
+      const r = this.all[i];
+      const own = r.type === "tool" ? this.ids.get(r.tool.id)! : [];
+      const parent = own.pop()?.parent ?? null;
+      if (r.type === "tool" && !own.length) this.ids.delete(r.tool.id);
+      if (parent === null) rows.pop();
+      else
+        change(parent, (kids) => {
+          kids.calls.pop();
+          kids.failed -= failed(r as Call);
+          kids.going.delete(r.key);
+          this.starters.delete(r.key);
+        });
+    }
+    first = rows.length;
+    for (let i = same; i < all.length; i++) {
+      const r = all[i];
+      if (r.type !== "tool") {
+        rows.push(r);
+        continue;
+      }
+      const starter = r.tool.parent ? this.ids.get(r.tool.parent)?.at(-1) : undefined;
+      const parent = starter?.call.key ?? null;
+      if (!this.ids.has(r.tool.id)) this.ids.set(r.tool.id, []);
+      this.ids.get(r.tool.id)!.push({ call: r, parent });
+      if (!starter) {
+        rows.push(r);
+        continue;
+      }
+      change(starter.call.key, (kids) => {
+        kids.calls.push(r);
+        kids.failed += failed(r);
+        if (!ENDED.has(r.tool.status) || starts(r.key)) kids.going.set(r.key, r);
+      });
+      this.starters.set(r.key, starter.call.key);
+      if (starter.parent !== null) change(starter.parent, (kids) => kids.going.set(starter.call.key, starter.call));
+    }
+    for (const [key, kids] of mine) {
+      if (kids.calls.length) inside.set(key, kids);
+      else inside.delete(key);
+      let top = key;
+      for (let up: string | undefined = top; up !== undefined; up = this.starters.get(top)) top = up;
+      const at = rows.findLastIndex((r) => r.key === top);
+      if (at >= 0) first = Math.min(first, at);
+    }
+    this.all = all;
+    this.rows = rows;
+    if (mine.size) this.inside = inside;
+    return first;
+  }
+
+  /** The calls under `call` that run, started others or are of the ids `pinned`, in their order. */
+  shown(call: Call, pinned: Iterable<string>): readonly Call[] {
+    const kids = this.inside.get(call.key);
+    if (!kids) return [];
+    const out = new Map(kids.going);
+    for (const id of pinned) for (const c of this.ids.get(id) ?? []) if (c.parent === call.key) out.set(c.call.key, c.call);
+    return [...out.values()].sort((a, b) => a.first - b.first);
+  }
 }
 
 /** Folds calls in a row and adds the times, a step after `rows`; a line keeps its key while any call it had is in it, so pages read and dropped above move nothing. */
 export class Lines {
   private names = new Map<string, string>();
   private kept = new Map<string, Calls | Worked>();
-  private prior: { rows: readonly Row[]; now: Now; turns: Mark[]; marks: Mark[]; laid: Laid } | null = null;
+  private prior: { all: readonly Row[]; rows: readonly Row[]; now: Now; turns: Mark[]; marks: Mark[]; laid: Laid } | null = null;
+  /** Null until a subagent's call comes. */
+  private nest: Nest | null = null;
 
-  /** Where to go on from while nothing was opened or closed: the last mark above every row that differs from those laid out before, inside the turn while the same one runs, else at the start of a turn. */
-  private resume(rows: readonly Row[], now: Now): Mark | undefined {
+  /** Where to go on from while nothing was opened or closed and the first `same` rows are as before: the last mark above the rest, inside the turn while the same one runs, else at the start of a turn. */
+  private resume(rows: readonly Row[], now: Now, same: number): Mark | undefined {
     const p = this.prior;
-    if (!p || p.now.state !== now.state) return undefined;
-    let same = 0;
-    while (same < rows.length && rows[same] === p.rows[same]) same++;
+    if (!p || p.now.state !== now.state || (this.nest && p.now.details !== now.details)) return undefined;
     const mark = now.running && p.now.running ? p.marks.findLast((m) => m.row <= same) : undefined;
     return mark && !rows.slice(mark.row).some(isOpener) ? mark : p.turns.findLast((m) => m.row < same);
   }
 
-  lay(all: readonly Row[], now: Now): Laid {
-    const { rows, inside } = nest(all);
-    const at = inside.size ? undefined : this.resume(rows, now);
+  /** Lays `all` out; `delta` tells how many of its rows at the start are those of `from`, laid out before. */
+  lay(all: readonly Row[], now: Now, delta?: { from: readonly Row[]; same: number }): Laid {
+    if (!this.prior) this.nest = null;
+    let stay = 0;
+    if (this.prior && delta?.from === this.prior.all) stay = delta.same;
+    else while (this.prior && stay < all.length && all[stay] === this.prior.all[stay]) stay++;
+    if (!this.nest && all.slice(stay).some((r) => r.type === "tool" && r.tool.parent)) {
+      this.nest = new Nest();
+      stay = 0;
+    }
+    if (this.nest) stay = this.nest.update(all, stay);
+    const rows = this.nest?.rows ?? all;
+    const inside = this.nest?.inside ?? NONE;
+    const at = this.resume(rows, now, stay);
     const prior = at && this.prior!;
-    const lines: Line[] = prior ? prior.laid.lines.slice(0, at.line) : [];
-    const answers = new Map(prior?.laid.answers);
-    const listed = new Set(prior?.laid.under);
-    const below = new Set(prior?.laid.below);
+    let lines: Line[] = prior ? prior.laid.lines.slice(0, at.line) : [];
+    const answers = draft(prior?.laid.answers ?? new Map<string, number>(), (m) => new Map(m));
+    const listed = draft(prior?.laid.under ?? new Set<string>(), (m) => new Set(m));
+    const below = draft(prior?.laid.below ?? new Set<string>(), (m) => new Set(m));
     /** The starts of turns, and the marks inside the last turn while it runs. */
-    const turns = prior ? prior.turns.filter((m) => m.row <= at.row) : [];
-    let marks = prior ? prior.marks.filter((m) => m.row <= at.row) : [];
+    const turns = prior?.turns ?? [];
+    let marks = prior?.marks ?? [];
+    for (const list of [turns, marks]) while (list.length && list[list.length - 1].row > at!.row) list.pop();
     const [names, kept] = prior ? [this.names, this.kept] : [new Map<string, string>(), new Map<string, Calls | Worked>()];
     let [wasNamed, wasKept] = [this.names, this.kept];
     if (prior) {
@@ -125,15 +220,17 @@ export class Lines {
         const name = names.get(r.key);
         if (name !== undefined) wasNamed.set(r.key, name);
         names.delete(r.key);
-        answers.delete(r.key);
+        if (answers.now().has(r.key)) answers.own().delete(r.key);
       }
       for (const { key } of prior.laid.lines.slice(at.line)) {
-        below.delete(key);
+        if (below.now().has(key)) below.own().delete(key);
+        if (listed.now().has(key)) listed.own().delete(key);
         const line = kept.get(key);
         if (line) wasKept.set(key, line);
         kept.delete(key);
       }
     }
+    const list = (c: Call) => void (listed.now().has(c.key) || listed.own().add(c.key));
     const same = <T extends Calls | Worked>(line: T, equal: (was: T) => boolean): T => {
       const was = wasKept.get(line.key) as T | undefined;
       const out = was && was.type === line.type && equal(was) ? was : line;
@@ -145,17 +242,17 @@ export class Lines {
       for (const c of calls) {
         lines.push(c);
         if (now.shows(c)) {
-          const its = inside.get(c.key) ?? [];
-          for (const sub of its) listed.add(sub.key);
+          const its = inside.get(c.key)?.calls ?? [];
+          its.forEach(list);
           put(its, live);
         } else outside(c, live);
       }
     };
     /** Lists what a closed call may not hide: the calls under it that run or that the user opened. */
     const outside = (call: Call, live: boolean) => {
-      for (const c of inside.get(call.key) ?? []) {
+      for (const c of this.nest?.shown(call, now.pinned()) ?? []) {
         if (loose(c, live)) {
-          listed.add(c.key);
+          list(c);
           put([c], live);
         } else outside(c, live);
       }
@@ -179,10 +276,10 @@ export class Lines {
         const key = was ?? `calls:${calls[0].key}`;
         for (const c of calls) names.set(c.key, key);
         if (open) now.keep(calls);
-        const failed = failures(inside.size ? calls.flatMap((c) => [c, ...under(inside, c)]) : calls);
+        const failed = calls.reduce((n, c) => n + Number(c.tool.status === "failed") + failures(inside, c), 0);
         lines.push(same({ type: "calls", key, calls, open, live: going && end === run.length, failed }, (w) => w.open === open && w.failed === failed && w.live === (going && end === run.length) && w.calls.length === calls.length && w.calls.every((c, k) => c === calls[k])));
         if (open) {
-          for (const c of part) listed.add(c.key);
+          part.forEach(list);
           put(part, live);
         } else for (const c of part) loose(c, live) ? put([c], live) : outside(c, live);
       }
@@ -201,7 +298,7 @@ export class Lines {
       while (tail > i && isTail(rows[tail - 1])) tail--;
       const last = tail > i ? rows[tail - 1] : null;
       const answer = !live && last?.type === "text" ? last : null;
-      if (answer) answers.set(answer.key, timeOf(now.events, answer.to) ?? 0);
+      if (answer) answers.own().set(answer.key, timeOf(now.events, answer.to) ?? 0);
       let worked: Worked | null = null;
       const mark = `worked:${last?.key}`;
       // A turn whose start was dropped keeps the time read while it was held.
@@ -231,29 +328,48 @@ export class Lines {
       if (worked && before === stop) lines.push(worked);
       i = stop;
     }
-    for (let i = Math.max(1, at?.line ?? 1); i < lines.length; i++) if (lines[i - 1].type === "user" || answers.has(lines[i - 1].key)) below.add(lines[i].key);
+    for (let i = Math.max(1, at?.line ?? 1); i < lines.length; i++) if (lines[i - 1].type === "user" || answers.now().has(lines[i - 1].key)) below.own().add(lines[i].key);
     this.names = names;
     this.kept = kept;
-    const laid: Laid = { lines, latest: turns.at(-1)?.line ?? -1, answers: prior && alike(prior.laid.answers, answers) ? prior.laid.answers : answers, under: prior?.laid.under.size === listed.size ? prior.laid.under : listed, below: prior?.laid.below.size === below.size && [...below].every((k) => prior.laid.below.has(k)) ? prior.laid.below : below, inside, home: once(() => places(lines, inside)) };
-    this.prior = inside.size ? null : { rows, now, turns, marks, laid };
+    if (prior && lines.length === prior.laid.lines.length && lines.every((l, i) => i < at.line || l === prior.laid.lines[i])) lines = prior.laid.lines;
+    const laid: Laid = { lines, latest: turns.at(-1)?.line ?? -1, answers: answers.done(), under: listed.done(), below: below.done(), inside, home: once(() => places(lines, inside)) };
+    this.prior = { all, rows, now, turns, marks, laid };
     return laid;
   }
 }
 
-/** Both maps hold the same, so a reader of the first need not run again. */
-const alike = <K, V>(a: ReadonlyMap<K, V>, b: ReadonlyMap<K, V>) => a.size === b.size && [...b].every(([k, v]) => a.get(k) === v);
+const NONE: Inside = new Map();
+
+/** A map or set gone on from: `own` copies it before the first change, and `done` gives back the first one when it holds the same after all, so that its readers need not run again. */
+function draft<T extends ReadonlyMap<string, unknown> | ReadonlySet<string>, M extends T>(was: T, copy: (was: T) => M) {
+  let mine: M | null = null;
+  const value = (all: T, key: string) => ("get" in all ? all.get(key) : all.has(key));
+  return {
+    now: (): T => mine ?? was,
+    own: (): M => (mine ??= copy(was)),
+    done: (): T => (!mine || (mine.size === was.size && [...mine.keys()].every((k) => was.has(k) && value(mine!, k) === value(was, k))) ? was : mine),
+  };
+}
 
 const once = <T>(make: () => T) => {
   let made: T | undefined;
   return () => (made ??= make());
 };
 
-function places(lines: readonly Line[], inside: ReadonlyMap<string, readonly Call[]>): Map<string, number> {
+function places(lines: readonly Line[], inside: Inside): Map<string, number> {
   const home = new Map<string, number>();
   for (const [i, line] of lines.entries()) for (const key of line.type === "calls" ? [line.key, ...line.calls.map((c) => c.key)] : [line.key]) home.set(key, i);
   // Under an open line its calls have rows of their own.
   for (const [i, line] of lines.entries()) if (line.type === "tool") home.set(line.key, i);
-  for (const [key, calls] of inside) for (const c of calls) if (!home.has(c.key)) home.set(c.key, home.get(key)!);
+  // From what holds them down, as a call read back may come after those under it.
+  const hold = (key: string, at: number) => {
+    for (const c of inside.get(key)?.calls ?? []) {
+      if (home.has(c.key)) continue;
+      home.set(c.key, at);
+      hold(c.key, at);
+    }
+  };
+  for (const [key, at] of [...home]) hold(key, at);
   return home;
 }
 

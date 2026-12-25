@@ -51,9 +51,9 @@ const STUCK: Partial<Record<ErrorKind, StuckKey>> = {
 /** The kind of chunk the last block is still taking: text or thought chunks in a row join. */
 type Joining = "text" | "thought" | null;
 
-/** What appending carries between events: the last tool call and form of each id, where the current turn's blocks start, the chunk kind being joined, the turn's number and the last status. */
-type State = { tools: Map<string, number>; forms: Map<string, number>; since: number; joining: Joining; turn: number | null; status: Status | null };
-const begin = (head: Head): State => ({ tools: new Map(), forms: new Map(), since: 0, joining: null, turn: head.turn, status: head.status });
+/** What appending carries between events: the last tool call and form of each id, the places of blocks replaced since it was last cleared, where the current turn's blocks start, the chunk kind being joined, the turn's number and the last status. */
+type State = { tools: Map<string, number>; forms: Map<string, number>; changed: Set<number>; since: number; joining: Joining; turn: number | null; status: Status | null };
+const begin = (head: Head): State => ({ tools: new Map(), forms: new Map(), changed: new Set(), since: 0, joining: null, turn: head.turn, status: head.status });
 /** The blocks a list starts with: the plan of the turn its events begin in. */
 const planned = ({ plan }: Head): Block[] => (plan ? [{ type: "plan", key: `plan:${plan.first}`, ...plan }] : []);
 
@@ -63,14 +63,17 @@ export const ENDED: ReadonlySet<Tool["status"]> = new Set(["completed", "failed"
 const callOf = ({ seq: _seq, at: _at, type: _type, ...tool }: Extract<ThreadEvent, { type: "tool" }>): Tool => tool;
 
 /** Keeps an agent's form as one block from its request to its end; an end whose request is not here shows the answers it has. */
-function form(out: Block[], forms: Map<string, number>, event: Extract<ThreadEvent, { type: "permission" }>): void {
+function form(out: Block[], { forms, changed }: State, event: Extract<ThreadEvent, { type: "permission" }>): void {
   const ended = event.outcome ? (typeof event.outcome === "object" && event.outcome.chosen === "accept" ? "answered" : "skipped") : null;
   const at = forms.get(event.id);
   if (event.questions && !event.outcome) {
     forms.set(event.id, out.length);
     out.push({ type: "asked", key: `asked:${event.seq}`, questions: event.questions, answers: [], ended, first: event.seq, last: event.seq });
-  } else if (at !== undefined) out[at] = { ...(out[at] as Extract<Block, { type: "asked" }>), answers: event.answers ?? [], ended, last: event.seq };
-  else if (event.answers?.length) out.push({ type: "asked", key: `asked:${event.seq}`, questions: [], answers: event.answers, ended, first: event.seq, last: event.seq });
+  } else if (at !== undefined) {
+    out[at] = { ...(out[at] as Extract<Block, { type: "asked" }>), answers: event.answers ?? [], ended, last: event.seq };
+    changed.add(at);
+  }
+  if (at === undefined && event.outcome && event.answers?.length) out.push({ type: "asked", key: `asked:${event.seq}`, questions: [], answers: event.answers, ended, first: event.seq, last: event.seq });
 }
 
 /** The labels picked and words written in one answer. */
@@ -101,6 +104,10 @@ export function recap({ questions, answers }: Pick<Extract<Block, { type: "asked
 function appendEvents(out: Block[], state: State, events: readonly ThreadEvent[], start: number): void {
   const tools = state.tools;
   let joining = state.joining;
+  const put = (at: number, block: Block) => {
+    out[at] = block;
+    state.changed.add(at);
+  };
   for (let i = start; i < events.length; i++) {
     const event = events[i];
     switch (event.type) {
@@ -117,14 +124,14 @@ function appendEvents(out: Block[], state: State, events: readonly ThreadEvent[]
         break;
       case "text": {
         const last = out[out.length - 1];
-        if (joining === "text" && last?.type === "text") out[out.length - 1] = { ...last, text: last.text + event.text, to: event.seq };
+        if (joining === "text" && last?.type === "text") put(out.length - 1, { ...last, text: last.text + event.text, to: event.seq });
         else out.push({ type: "text", key: `text:${event.seq}`, text: event.text, from: event.seq, to: event.seq });
         joining = "text";
         break;
       }
       case "thought": {
         const last = out[out.length - 1];
-        if (joining === "thought" && last?.type === "thought") out[out.length - 1] = { ...last, text: last.text + event.text, last: event.seq };
+        if (joining === "thought" && last?.type === "thought") put(out.length - 1, { ...last, text: last.text + event.text, last: event.seq });
         else out.push({ type: "thought", key: `thought:${event.seq}`, text: event.text, first: event.seq, last: event.seq });
         joining = "thought";
         break;
@@ -132,7 +139,7 @@ function appendEvents(out: Block[], state: State, events: readonly ThreadEvent[]
       case "permission":
       case "tool": {
         joining = null;
-        if (event.type === "permission") form(out, state.forms, event);
+        if (event.type === "permission") form(out, state, event);
         // An agent names a call as it starts, or asks for permission by name first; an update without a title whose call is not here began before these events.
         const update = event.type === "tool" ? callOf(event) : state.forms.has(event.id) ? undefined : event.tool;
         const at = update ? tools.get(update.id) : undefined;
@@ -143,8 +150,8 @@ function appendEvents(out: Block[], state: State, events: readonly ThreadEvent[]
           out.push({ type: "tool", key: `tool:${event.seq}`, tool: update, first: event.seq, last: event.seq, start: event.at, end: event.at });
         } else if (update && was) {
           const opener = out[state.since - 1] as Opener;
-          if (earlier && update.title != null && !opener.called) out[state.since - 1] = { ...opener, called: true };
-          out[at!] = event.type === "tool" ? { ...was, tool: merge(was.tool, update), last: event.seq, end: Math.max(was.end, event.at) } : { ...was, last: event.seq };
+          if (earlier && update.title != null && !opener.called) put(state.since - 1, { ...opener, called: true });
+          put(at!, event.type === "tool" ? { ...was, tool: merge(was.tool, update), last: event.seq, end: Math.max(was.end, event.at) } : { ...was, last: event.seq });
         }
         break;
       }
@@ -156,7 +163,7 @@ function appendEvents(out: Block[], state: State, events: readonly ThreadEvent[]
         let at = out.length - 1;
         while (at >= 0 && !isOpener(out[at]) && out[at].type !== "plan") at--;
         const was = out[at];
-        if (was?.type === "plan") out[at] = { ...was, steps: event.steps, last: event.seq };
+        if (was?.type === "plan") put(at, { ...was, steps: event.steps, last: event.seq });
         else out.push({ type: "plan", key: `plan:${event.seq}`, steps: event.steps, first: event.seq, last: event.seq });
         joining = null;
         break;
@@ -195,6 +202,8 @@ export class BlockCache {
   private seen: { first?: ThreadEvent; last?: ThreadEvent; count: number } = { count: 0 };
   private out: Block[] = [];
   private state = begin(NO_HEAD);
+  /** How the last update made its blocks from the ones before: those at the places `changed` replaced, and new ones at the end; null when made anew. */
+  grown: { from: readonly Block[]; changed: ReadonlySet<number> } | null = null;
 
   /** The thread's last status, as of the last update. */
   get status(): Status | null {
@@ -207,15 +216,17 @@ export class BlockCache {
     if (more && events.length === count) return this.out;
     if (!more) this.state = begin(head);
     const next = more ? this.out.slice() : planned(head);
+    this.state.changed.clear();
     appendEvents(next, this.state, events, more ? count : 0);
     this.seen = { first: events[0], last: events.at(-1), count: events.length };
+    this.grown = more ? { from: this.out, changed: this.state.changed } : null;
     this.out = next;
     return next;
   }
 }
 
 /** The seq a block starts at, which its key ends with. */
-export const startSeq = (b: Block): number => Number(b.key.slice(b.key.indexOf(":") + 1));
+export const startSeq = (b: Block): number => (b.type === "tool" || b.type === "thought" ? b.first : b.type === "text" ? b.from : Number(b.key.slice(b.key.indexOf(":") + 1)));
 type Opener = Extract<Block, { type: "user" | "retry" }>;
 /** The row begins a turn. */
 export const isOpener = (b: Row): b is Opener => (b.type === "user" && !b.joined) || b.type === "retry";
@@ -290,6 +301,100 @@ export function rows(list: readonly Block[], before: readonly Row[] = [], { turn
     i = stop;
   }
   return out;
+}
+
+/** What tells the rows of the last turn from its blocks: its number, where it starts in both (-1 when its start is not held), the places of blocks without a row in their order, its plan's place among the rows, and whether it has said something. */
+type Turn = { number: number | null; block: number; row: number; without: number[]; plan: number; said: boolean };
+const says = (b: Block) => b.type === "text" || b.type === "thought" || b.type === "tool" || b.type === "plan";
+
+/** The rows of a thread that grows: while the same turn goes on only the rows of its new and changed blocks are laid out, as `rows` would. */
+export class RowCache {
+  private list: readonly Block[] = [];
+  private turn: Turn | null = null;
+  /** The rows before, `from`, and how many of them at the start are the same rows now. */
+  delta: { from: readonly Row[]; same: number } = { from: [], same: 0 };
+  rows: readonly Row[] = [];
+  /** The last update went on from the rows before. */
+  on = false;
+  /** The rows of file changes, another array only when one differs. */
+  cards: readonly Changes[] = [];
+
+  update(list: readonly Block[], grown: BlockCache["grown"], head: Head): readonly Row[] {
+    if (list === this.list) return this.rows;
+    const from = this.rows;
+    const next = grown?.from === this.list ? this.grow(list, grown.changed) : null;
+    this.on = next !== null;
+    if (next) [this.rows, this.delta] = [next.rows, { from, same: next.same }];
+    else {
+      const all = rows(list, from, head);
+      let same = 0;
+      while (same < all.length && all[same] === from[same]) same++;
+      [this.rows, this.delta] = [all, { from, same }];
+      const cards = all.filter((r): r is Changes => r.type === "changes");
+      if (cards.length !== this.cards.length || cards.some((c, i) => c !== this.cards[i])) this.cards = cards;
+      this.begin(list, head);
+    }
+    this.list = list;
+    return this.rows;
+  }
+
+  /** Takes note of the last turn, laid out whole. */
+  private begin(list: readonly Block[], head: Head): void {
+    const block = list.findLastIndex(isOpener);
+    let number = block < 0 ? head.turn : (list[block] as Opener).turn;
+    const without: number[] = [];
+    let said = false;
+    for (let i = block + 1; i < list.length; i++) {
+      const b = list[i];
+      if (b.type === "plan" || (b.type === "asked" && !b.ended)) without.push(i);
+      if (b.type === "user") number ??= b.turn;
+      said ||= says(b);
+    }
+    const row = this.rows.findLastIndex(isOpener);
+    this.turn = { number, block, row, without, plan: this.rows.findIndex((r, i) => i > row && r.type === "plan"), said };
+  }
+
+  /** The rows once blocks at `changed` were replaced and others came; null when more than the last turn's own rows may differ. */
+  private grow(list: readonly Block[], changed: ReadonlySet<number>): { rows: readonly Row[]; same: number } | null {
+    const { turn } = this;
+    if (!turn?.said) return null;
+    for (const i of changed) if (i <= turn.block || list[i].type === "asked") return null;
+    const card = this.rows.at(-1)?.type === "changes" ? this.rows.at(-1)! : null;
+    for (let i = this.list.length; i < list.length; i++) {
+      const b = list[i];
+      if ((turn.number === null && b.type === "user") || isOpener(b) || b.type === "asked" || (b.type === "plan" && turn.plan >= 0) || (!card && turn.number !== null && b.type === "tool")) return null;
+    }
+    const out = this.rows.slice(0, card ? -1 : undefined);
+    let plan = turn.plan < 0 ? null : out.splice(turn.plan, 1)[0];
+    let same = out.length;
+    for (const i of changed) {
+      // Come and replaced since: it is among the new ones.
+      if (i >= this.list.length) continue;
+      if (list[i].type === "plan") {
+        plan = list[i];
+        same = Math.min(same, turn.plan);
+        continue;
+      }
+      const at = turn.row + (i - turn.block) - turn.without.filter((w) => w < i).length;
+      out[at] = list[i];
+      same = Math.min(same, turn.plan >= 0 && at >= turn.plan ? at + 1 : at);
+    }
+    for (let i = this.list.length; i < list.length; i++) {
+      if (list[i].type === "plan") {
+        plan = list[i];
+        turn.without.push(i);
+      } else out.push(list[i]);
+    }
+    if (plan) {
+      let at = out.length;
+      while (at > turn.row + 1 && out[at - 1].type !== "tool" && out[at - 1].type !== "thought") at--;
+      out.splice(at, 0, plan);
+      if (at !== turn.plan) same = Math.min(same, at, turn.plan < 0 ? at : turn.plan);
+      turn.plan = at;
+    }
+    if (card) out.push(card);
+    return { rows: out, same };
+  }
 }
 
 /** Fields an update leaves out or sends as null are unchanged; a terminal output chunk adds to the ones before it. */

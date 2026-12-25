@@ -268,6 +268,10 @@ fn the_manifest_makes_only_the_newest_version_the_latest() {
     let flow = yaml(".github/workflows/release.yml");
     assert_eq!(flow["concurrency"], serde_json::json!({ "group": "release", "queue": "max" }));
     assert_eq!(flow["jobs"]["manifest"]["needs"], serde_json::json!(["macos", "windows", "linux"]));
+    assert_eq!(flow["jobs"]["manifest"]["if"], "${{ !cancelled() && !failure() }}", "one left out by `packaged` counts as neither");
+    for job in ["macos", "ios", "windows", "linux"] {
+        assert_eq!(flow["jobs"][job]["if"], "${{ !inputs.packaged }}", "{job}");
+    }
     let hub = Hub::new("packaging-latest");
     hub.release("v1.2.10", &[]);
     let (ok, calls) = hub.job("manifest", "v1.2.10", "release upload");

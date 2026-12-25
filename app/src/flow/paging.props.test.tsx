@@ -18,7 +18,7 @@ const level = (app: App, seqs: readonly number[]) => {
   return heights.length > 2 && heights.every((h) => h !== undefined && Math.abs(h - heights[0]!) < 0.5);
 };
 
-type Met = "opened while Core is there" | "opened while Core is away" | "rows of one height" | "scrolled down before Core is back" | "scrolled while the page is on its way" | "the page joins the text shown" | "the page joins a row above the text shown" | "the page brings rows of its own";
+type Met = "opened while Core is there" | "opened while Core is away" | "rows of one height" | "scrolled down before Core is back" | "out of reach once Core is back" | "scrolled while the page is on its way" | "the page joins the text shown" | "the page joins a row above the text shown" | "the page brings rows of its own";
 
 /** Of 16 seeded threads, reads those opened while Core is `gone`, or the others, to their first older page; tells how many those were. */
 async function coming(gone: boolean, seen: ReturnType<typeof tally<Met>>): Promise<number> {
@@ -60,6 +60,11 @@ async function coming(gone: boolean, seen: ReturnType<typeof tally<Met>>): Promi
       if (down) await app.scroll("id:flow", down);
       downAway = top(app, `text:line ${first}`) !== y && label(app, "online") === "false";
       await app.host.send("online", true);
+      await app.wait(200);
+      const waits = label(app, "older") === "0";
+      seen.saw("out of reach once Core is back", waits);
+      if (waits) expect(downAway).toBe(true);
+      for (let i = 0; i < 20 && label(app, "older") === "0"; i++) await app.wheel("id:flow", { y: -100 });
     }
     await app.waitUntil(() => label(app, "older") === "1");
     seen.saw("scrolled down before Core is back", downAway);
@@ -96,8 +101,8 @@ test("I52 I59 property: a thread of any rows opens at its end reading nothing; c
   seen.all();
 }, 120_000);
 
-test("I52 I59 property: a thread opened while Core is away, any rows, reads nothing at its start until Core is back and then one page, also after scrolling down again; and the text shown as the page lands, wherever it was scrolled to meanwhile, stays where it is", async () => {
-  const seen = tally<Met>("opened while Core is away", "rows of one height", "scrolled down before Core is back", "scrolled while the page is on its way", "the page joins the text shown", "the page brings rows of its own");
+test("I52 I59 property: a thread opened while Core is away, any rows, reads nothing at its start until Core is back and then one page, or scrolled down out of its reach once it comes near again; and the text shown as the page lands, wherever it was scrolled to meanwhile, stays where it is", async () => {
+  const seen = tally<Met>("opened while Core is away", "rows of one height", "scrolled down before Core is back", "out of reach once Core is back", "scrolled while the page is on its way", "the page joins the text shown", "the page brings rows of its own");
   expect(await coming(true, seen)).toBe(9);
   seen.all();
 }, 120_000);

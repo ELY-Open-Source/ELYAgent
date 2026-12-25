@@ -9,6 +9,10 @@ on:
         description: Release tag (e.g. v0.1.0)
         required: true
         type: string
+      packaged:
+        description: The desktop packages are all on the release already, built elsewhere; only the manifest is made
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -21,6 +25,7 @@ concurrency:
 jobs:
   macos:
     # GUI-session signing runner on macOS with unlocked login keychain.
+    if: ${{ !inputs.packaged }}
     runs-on: [self-hosted, macos-signing]
     timeout-minutes: 120
     steps:
@@ -55,6 +60,7 @@ jobs:
 
   ios:
     # Same signing Mac: App Store signed .ipa uploaded to TestFlight with the asc keychain profile shared with TheGreatest; not a release asset.
+    if: ${{ !inputs.packaged }}
     runs-on: [self-hosted, macos-signing]
     timeout-minutes: 90
     steps:
@@ -84,6 +90,7 @@ jobs:
           bash packaging/ios/package.sh "${RELEASE_TAG#v}"
 
   windows:
+    if: ${{ !inputs.packaged }}
     runs-on: [self-hosted, windows-build]
     timeout-minutes: 120
     steps:
@@ -106,6 +113,7 @@ jobs:
           bash packaging/publish.sh assets "$RELEASE_TAG" "dist/Ely-$ver-windows-x64-setup.exe" "dist/Ely-$ver-windows-x86_64.zip"
 
   linux:
+    if: ${{ !inputs.packaged }}
     runs-on: [self-hosted, omarchy-amd64]
     timeout-minutes: 120
     steps:
@@ -130,7 +138,9 @@ jobs:
   manifest:
     # Signs latest.json once the desktop jobs are done and makes the release the latest unless a newer version is; the Android link is added only when the APK is on the release (rerun this job after uploading it).
     needs: [macos, windows, linux]
-    runs-on: [self-hosted, omarchy-amd64]
+    # A job left out by `packaged` does not hold it back; one that failed does.
+    if: ${{ !cancelled() && !failure() }}
+    runs-on: [self-hosted, macos-signing]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -138,9 +148,10 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
       - name: Write, sign, and upload the update manifest
-        shell: bash -l {0}
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PATH: /Users/zacharyzhang/.local/bin:/Users/zacharyzhang/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           NSH_UPDATE_KEY: ${{ secrets.NSH_UPDATE_KEY }}
         run: |
@@ -168,5 +179,5 @@ jobs:
           fi
           nsh update-manifest "$out"/archives/* --entry app --key "$key" \
             --notes packaging/notes/en.md --notes zh-CN=packaging/notes/zh-CN.md \
-            "${links[@]}" --base-url "$base" -o "$out"
+            ${links[@]+"${links[@]}"} --base-url "$base" -o "$out"
           bash packaging/publish.sh manifest "$RELEASE_TAG" "$out/latest.json" "$out/latest.json.sig" "$out"/notes.*.md

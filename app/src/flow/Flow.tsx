@@ -1,7 +1,7 @@
 import { type Bounds, cleanup, computed, effect, Overlay, platform, reduceMotion, signal, Text, token, untracked, View, windowSize, type ListRef, type ViewRef } from "nsh";
 import type { TextViewRef, TextViewSelectionEvent } from "nsh/base";
 import { t } from "nsh/i18n";
-import { Failed, type Head } from "../net/core";
+import { Failed, type Head, NO_HEAD } from "../net/core";
 import { parseUnifiedDiff, toFilesError } from "../panel/files";
 import type { Status } from "../protocol/Status";
 import type { Turns } from "../protocol/Turns";
@@ -10,14 +10,14 @@ import { List, TextView } from "../ui/kit";
 import { CallsBlock, PART_GAP, ROW_HEIGHT, ToolBlock, Toggles, type BlockOf } from "./Calls";
 import { Arrivals, entry } from "./Entry";
 import { Jump } from "./Jump";
-import { type Call, type Calls, flat, type Line, Lines, seqAt, timeOf, under as subs, type Worked } from "./lines";
+import { type Call, type Calls, failures, flat, type Line, Lines, seqAt, timeOf, under as subs, type Worked } from "./lines";
 import { AnswerActions, MessageActions, NOTE_GAP, reach, type MessageActionsProps } from "./MessageActions";
 import { BLOCK_GAP, ChangesCard, clock, ConsultBlock, NoteRow, PlanCard, RetryWait, StuckFooter, ThoughtBlock, Working, WorkedRow, type Changed } from "./Parts";
 import { createTurns, Timeline } from "./Timeline";
 import { chatColumn } from "../ui/chatWidth";
 import { duration, EASE } from "../ui/motion";
 import { columnPadX, markdown, space, type } from "../ui/tokens";
-import { BlockCache, recap, rows as turnRows, startSeq, stuckReason, trimAt, type Block, type Changes, type Row } from "./model";
+import { BlockCache, recap, RowCache, startSeq, stuckReason, trimAt, type Block, type Changes, type Row } from "./model";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 
 export { Panel } from "./Calls";
@@ -179,31 +179,41 @@ export function Flow(props: FlowProps) {
   const pinned = signal<number | null>(null);
   const atEnd = () => !laid || (following && pinned() === null);
   let from: readonly Block[] = [];
-  let drawn: Row[] = [];
+  const laidRows = new RowCache();
   const all = computed(() => {
     const events = props.events();
     const head = props.head?.();
     const list = cache.update(events, head);
     arrivals.note(events, list, untracked(atEnd));
-    if (list !== from) [from, drawn] = [list, turnRows(list, drawn, head)];
-    return drawn;
+    from = list;
+    return laidRows.update(list, cache.grown, head ?? NO_HEAD);
   });
+  const cards = computed(() => (all(), laidRows.cards));
   /** Each finished turn's changes as read, by row key; a row without an entry is not read yet. */
   const diffs = signal<ReadonlyMap<string, Changed>>(new Map());
   /** Changes rows whose read landed and that have not been drawn since, so they fade in once. */
   const landed = new Set<string>();
   const openFiles = signal<ReadonlySet<string>>(new Set());
   /** A changes row once its read found files or failed; when stuck, not the error the footer shows. */
+  let shown: { read: ReadonlyMap<string, Changed>; hidden: number | undefined; list: readonly Row[]; out: Row[]; left: number[] } | null = null;
+  let shownDelta: { from: readonly Row[]; same: number } | undefined;
   const rows = computed(() => {
     const read = diffs();
     const hidden = props.status() === "stuck" ? stuckReason(props.events())?.seq : undefined;
-    return all().filter((r) => {
-      if (r.type === "changes") {
-        const c = read.get(r.key);
-        return !!c && ("error" in c || c.files.length > 0);
-      }
-      return !(r.type === "error" && r.last === hidden);
-    });
+    const list = all();
+    const { from, same: held } = laidRows.delta;
+    const same = shown && shown.read === read && shown.hidden === hidden && shown.list === from ? held : 0;
+    const left = shown?.left.filter((i) => i < same) ?? [];
+    const out = shown?.out.slice(0, same - left.length) ?? [];
+    shownDelta = { from: shown?.out ?? [], same: out.length };
+    for (let i = same; i < list.length; i++) {
+      const r = list[i];
+      const c = r.type === "changes" ? read.get(r.key) : undefined;
+      if (r.type === "changes" ? !!c && ("error" in c || c.files.length > 0) : !(r.type === "error" && r.last === hidden)) out.push(r);
+      else left.push(i);
+    }
+    shown = { read, hidden, list, out, left };
+    return out;
   });
   /** The thread runs: the session's status on the main thread; on a Worker thread its latest status event, or running when none is loaded, since a Worker turn's end status is always on the newest page. */
   const running = computed(() => {
@@ -212,9 +222,9 @@ export function Flow(props: FlowProps) {
   });
   /** The rows shown, with calls in a row folded and each finished turn's time. */
   const laidOut = computed(() => {
-    return folds.lay(rows(), { events: props.events(), running: running(), ...toggles.asked() });
+    return folds.lay(rows(), { events: props.events(), running: running(), ...toggles.asked() }, shownDelta);
   });
-  const items = () => laidOut().lines;
+  const items = computed(() => laidOut().lines);
   const answers = computed(() => laidOut().answers);
   const under = computed(() => laidOut().under);
   const inside = computed(() => laidOut().inside);
@@ -289,7 +299,7 @@ export function Flow(props: FlowProps) {
   /** Reads each turn's changes once it ended (the thread is idle, or a later turn shows agent output), one at a time, while Core is connected; failed reads go again on reconnecting. */
   effect(() => {
     const read = props.turnDiff;
-    const list = all();
+    const list = cards();
     const online = props.online();
     again();
     if (online && !connected) {
@@ -300,7 +310,7 @@ export function Flow(props: FlowProps) {
     if (!read || !online) return;
     const idle = !running();
     for (const r of list) {
-      if (r.type !== "changes" || asked.has(r.key) || !(idle || (r.settled && !later.has(r.key)))) continue;
+      if (asked.has(r.key) || !(idle || (r.settled && !later.has(r.key)))) continue;
       later.delete(r.key);
       const id = Symbol(r.key);
       asked.set(r.key, id);
@@ -309,16 +319,20 @@ export function Flow(props: FlowProps) {
   });
   let list: ListRef | undefined;
   let reading = false;
-  /** The list reached its start while Core was away (a running read checks the reach itself). */
-  let missed = false;
+  /** Where the list stands is to be looked at: it was scrolled, what is above it changed, or Core is back; kept while a read is on its way. */
+  let look = false;
   /** A read Flow starts itself waits for a row that has a cell but no layout yet; the next row laid out asks again. */
   let unsettled = false;
-  /** The viewport starts less than one viewport below the thread's top, the same reach as `onLoadMoreAtStart`; asked after a page arrived, when the list holds its place. */
+  /** The viewport starts less than one viewport below the thread's top; rows above it without a cell are taken as low as rows get. */
   const near = async () => {
     const at = await list?.measureScrollPosition();
-    if (!at || at.index > 0) return null;
     const box = await list?.measure();
-    return box && at.offset < box.bounds.size.height ? `row 0 at ${at.offset} of a ${box.bounds.size.height} viewport` : null;
+    if (!at || !box) return null;
+    const tall = box.bounds.size.height;
+    let above = at.offset;
+    const over = items().slice(0, at.index);
+    while (over.length && above < tall) above += ((await height(over.pop()!.key)) ?? ROW_HEIGHT) + PART_GAP;
+    return above < tall ? `${above} above a ${tall} viewport` : null;
   };
   /** Every row is laid out and together they are shorter than the viewport, so the list cannot scroll and never approaches its start; the list's position plays no part, since on opening it passes the top on its way to the end. */
   const short = async () => {
@@ -437,7 +451,9 @@ export function Flow(props: FlowProps) {
     const index = items().findIndex((line) => line.key === key);
     if (row && box && index >= 0) list?.scrollToIndex({ index, viewOffset: row.pagePosition.y - box.pagePosition.y, animated: false });
     await list?.measureScrollPosition();
-    if (n === holds) still.set(false);
+    if (n !== holds) return;
+    still.set(false);
+    void pull(true);
   };
   /** When the turn that runs now began; null while its start is not held. */
   const since = computed(() => {
@@ -471,23 +487,19 @@ export function Flow(props: FlowProps) {
   };
   /** Events are held and none shows a row, as when all belong to a call begun above them, so there is nothing to lay out or scroll. */
   const bare = () => items().length === 0 && props.events().length > 0;
-  /** Reads a page when nothing shows, when the list approaches its start, or when the content is too short to scroll, then more while the viewport stays in reach of the top; asked again when rows are laid out and on reconnecting. */
-  const pull = async (approached = false) => {
+  /** Reads pages while no event held shows a row, the content is too short to scroll or, once the position is to be looked at, the viewport stands in reach of the thread's top. A read that brought nothing ends it until something moves or Core is back. */
+  const pull = async (moved = false) => {
+    // On opening, the list passes its start on the way to its end.
+    look ||= moved && laid;
     const opened = laid;
-    if (approached && !laid) console.info("flow: the list passed its start while opening at its end; not read");
-    if (gone || (!laid && !bare()) || !props.online() || reading) {
-      missed ||= approached && laid && !props.online();
-      if (missed) console.info("flow: reached the start while Core is away; read once it is back");
-      return;
-    }
+    if (gone || reading || !props.online() || !(laid || bare())) return;
     reading = true;
     try {
-      const asked = approached || missed;
-      const start = props.events()[0]?.seq;
-      missed = false;
-      for (let read = asked; !gone && props.online() && props.more(); read = false) {
-        const why = read ? (approached ? "the list approached its start" : "the start was reached while away") : bare() ? "no event held shows a row" : !opened ? null : await (asked || props.events()[0]?.seq !== start ? near() : short());
-        if (!why || gone) return;
+      while (!gone && props.online() && props.more()) {
+        const looks = look;
+        look = false;
+        const why = bare() ? "no event held shows a row" : !opened ? null : looks ? await near() : await short();
+        if (gone || !why) return;
         console.info(`flow: reading an older page: ${why}`);
         const first = props.events()[0]?.seq;
         const before = jumps;
@@ -509,7 +521,7 @@ export function Flow(props: FlowProps) {
       }
     } finally {
       reading = false;
-      if ((missed || !opened) && laid && props.online() && !gone) void pull();
+      if ((look || !opened) && laid && props.online() && props.more() && !gone) void pull();
       void tidy();
     }
   };
@@ -520,6 +532,8 @@ export function Flow(props: FlowProps) {
     return flat(all(), items(), home.get(all()[k].key) ?? 0);
   };
   let tidying = false;
+  /** Where none could go: looking again takes milliseconds, so not before `SPARE` more blocks came or the viewport moved by as many rows. */
+  let stuck: { blocks: number; top: number } | null = null;
   /** The viewport's height as last laid out. */
   let tall = 0;
   /** Drops what lies more than `KEEP` rows above the viewport once the thread has `ROOM` blocks, so one that runs for days stays as light as a new one. Asked on new events, on scrolling and after a page. */
@@ -529,12 +543,14 @@ export function Flow(props: FlowProps) {
     try {
       const at = await list?.measureScrollPosition();
       if (gone || reading || !at) return;
-      const top = flat(all(), items(), at.index);
-      if (top < KEEP + SPARE) return;
       // Folded, hundreds of rows may be a few lines: what stays above must fill the screens the list reads ahead for, or dropping it asks for it again.
       const screen = Math.ceil(tall / (ROW_HEIGHT + PART_GAP));
       if (at.index < (SCREENS + 1) * screen) return;
+      const top = flat(all(), items(), at.index);
+      if (top < KEEP + SPARE) return;
+      if (stuck && Math.abs(from.length - stuck.blocks) < SPARE && Math.abs(top - stuck.top) < SPARE) return;
       const seq = trimAt(from, all(), lead(Math.min(top - KEEP, flat(all(), items(), at.index - SCREENS * screen))));
+      stuck = seq === null ? { blocks: from.length, top } : null;
       if (seq === null) return;
       props.onTrim(seq);
       forget();
@@ -557,10 +573,15 @@ export function Flow(props: FlowProps) {
   effect(() => {
     if (bare() && props.more() && props.online()) void untracked(() => pull());
   });
+  const first = computed(() => props.events()[0]?.seq);
+  effect(() => {
+    first();
+    void untracked(() => pull(true));
+  });
   let was = props.online();
   effect(() => {
     const now = props.online();
-    if (now && !was) void pull();
+    if (now && !was) void pull(true);
     was = now;
   });
   return (
@@ -583,12 +604,10 @@ export function Flow(props: FlowProps) {
           scrolled();
           void tidy();
           void stand();
+          if (e.offset.y < e.size.height) void pull(true);
         }}
         onLayout={(e) => (tall = e.bounds.size.height)}
-        onLoadMoreAtStart={() => {
-          console.info("flow: the list approached its start");
-          void pull(true);
-        }}
+        onLoadMoreAtStart={() => void pull(true)}
         contentStyle={{ paddingHorizontal: columnPadX(windowSize().width), paddingVertical: PAD_Y, gap: PART_GAP }}
         footer={() => (
           <View style={chatColumn()}>
@@ -609,7 +628,7 @@ export function Flow(props: FlowProps) {
           cleanup(() => cells.splice(cells.indexOf(cell), 1));
           // A reused cell reports no layout when its height stays the same, so taking the last row counts as well.
           effect(() => {
-            if (index() !== items().length - 1 || laid || !cell.laid) return;
+            if (laid || index() !== items().length - 1 || !cell.laid) return;
             laid = true;
             void untracked(() => pull());
           });
@@ -661,7 +680,7 @@ export function Flow(props: FlowProps) {
                   }}
                 />
               ) : null}
-              {kind() === "tool" ? <ToolBlock block={block as BlockOf<"tool">} toggles={toggles} live={() => inLive(index())} under={() => under().has(block().key)} subs={() => subs(inside(), block() as Call)} onToggle={(change) => void hold(block().key, change)} /> : null}
+              {kind() === "tool" ? <ToolBlock block={block as BlockOf<"tool">} toggles={toggles} live={() => inLive(index())} under={() => under().has(block().key)} subs={() => subs(inside(), block() as Call)} failed={() => failures(inside(), block() as Call)} onToggle={(change) => void hold(block().key, change)} /> : null}
               {kind() === "thought" ? <ThoughtBlock block={block as BlockOf<"thought">} /> : null}
               {kind() === "consult" ? <ConsultBlock block={block as BlockOf<"consult">} online={props.online} onOpen={props.onOpen} /> : null}
             </View>
