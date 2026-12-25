@@ -13,6 +13,10 @@ on:
         description: The desktop packages are all on the release already, built elsewhere; only the manifest is made
         type: boolean
         default: false
+      iphone:
+        description: Only a new TestFlight build of the tag's version, from the branch this runs on; the release stays as it is
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -25,7 +29,7 @@ concurrency:
 jobs:
   macos:
     # GUI-session signing runner on macOS with unlocked login keychain.
-    if: ${{ !inputs.packaged }}
+    if: ${{ !inputs.packaged && !inputs.iphone }}
     runs-on: [self-hosted, macos-signing]
     timeout-minutes: 120
     steps:
@@ -60,13 +64,13 @@ jobs:
 
   ios:
     # Same signing Mac: App Store signed .ipa uploaded to TestFlight with the asc keychain profile shared with TheGreatest; not a release asset.
-    if: ${{ !inputs.packaged }}
+    if: ${{ !inputs.packaged || inputs.iphone }}
     runs-on: [self-hosted, macos-signing]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ inputs.iphone && github.sha || inputs.tag || github.ref }}
           persist-credentials: false
       - name: Build the iOS app and upload it to TestFlight
         shell: bash
@@ -90,7 +94,7 @@ jobs:
           bash packaging/ios/package.sh "${RELEASE_TAG#v}"
 
   windows:
-    if: ${{ !inputs.packaged }}
+    if: ${{ !inputs.packaged && !inputs.iphone }}
     runs-on: [self-hosted, windows-build]
     timeout-minutes: 120
     steps:
@@ -113,7 +117,7 @@ jobs:
           bash packaging/publish.sh assets "$RELEASE_TAG" "dist/Ely-$ver-windows-x64-setup.exe" "dist/Ely-$ver-windows-x86_64.zip"
 
   linux:
-    if: ${{ !inputs.packaged }}
+    if: ${{ !inputs.packaged && !inputs.iphone }}
     runs-on: [self-hosted, omarchy-amd64]
     timeout-minutes: 120
     steps:
@@ -139,7 +143,7 @@ jobs:
     # Signs latest.json once the desktop jobs are done and makes the release the latest unless a newer version is; the Android link is added only when the APK is on the release (rerun this job after uploading it).
     needs: [macos, windows, linux]
     # A job left out by `packaged` does not hold it back; one that failed does.
-    if: ${{ !cancelled() && !failure() }}
+    if: ${{ !cancelled() && !failure() && !inputs.iphone }}
     runs-on: [self-hosted, macos-signing]
     timeout-minutes: 30
     steps:
