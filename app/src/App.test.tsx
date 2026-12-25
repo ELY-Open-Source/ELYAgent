@@ -61,7 +61,7 @@ test("closing the window hides it while keeping the tray icon and app alive; a r
   expect(trays[trays.length - 1]).not.toBeNull();
 });
 
-/** The main column stacks the title, the thread, the input card and its line at the bottom, centered and at most 820 wide. */
+/** The main column of a new session stacks the title, the thread, the input card and its line, the last two in its middle and at most 820 wide. */
 function expectColumn(app: Awaited<ReturnType<typeof open>>) {
   const thread = app.layout("id:thread")!;
   const header = app.layout("id:thread-header")!;
@@ -71,7 +71,9 @@ function expectColumn(app: Awaited<ReturnType<typeof open>>) {
   expect(card.width).toBe(Math.min(820, thread.width - 32));
   expect(card.x + card.width / 2).toBe(thread.x + thread.width / 2);
   const line = app.layout("id:composer-status")!;
-  expect([line.x, line.width, line.y >= card.y + card.height, thread.y + thread.height - (line.y + line.height)]).toEqual([card.x, card.width, true, 8]);
+  expect([line.x, line.width, line.y >= card.y + card.height]).toEqual([card.x, card.width, true]);
+  const composer = app.layout("id:composer")!;
+  expect(Math.abs(composer.y + composer.height / 2 - (thread.y + thread.height / 2))).toBeLessThanOrEqual(1);
 }
 
 test("the main column stacks the title, the thread and the input card, before and after Settings hides it", async () => {

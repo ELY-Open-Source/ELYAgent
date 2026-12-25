@@ -232,8 +232,9 @@ export function sidebarRows(
 
   let needs = { n: 0, end: 0 };
   if (inbox.length) {
-    const folds = inbox.length > NEEDS_SHOWN;
-    const open = !folds || !collapsed.has(MORE_KEY) || inbox.slice(NEEDS_SHOWN).some(({ machine, session }) => holds(machine, [session]));
+    // The open session past the first few keeps them all listed: nothing to fold.
+    const folds = inbox.length > NEEDS_SHOWN && !inbox.slice(NEEDS_SHOWN).some(({ machine, session }) => holds(machine, [session]));
+    const open = !folds || !collapsed.has(MORE_KEY);
     push({ kind: "section", key: SECTION_KEY.inbox, section: "inbox", open, folds, machine: inbox[0].machine, ...at(0) });
     for (const { machine, session } of open ? inbox : inbox.slice(0, NEEDS_SHOWN)) pushSession(machine, session);
     if (!open) push({ kind: "more", key: MORE_KEY, n: inbox.length - NEEDS_SHOWN, machine: inbox[0].machine, ...at(0) });

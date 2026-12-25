@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, createAnimatedValue, effect, platform, reduceMotion, signal, token, untracked, View, type JSX, type ViewStyle } from "nsh";
+import { cleanup, colorScheme, computed, createAnimatedValue, effect, platform, reduceMotion, signal, token, untracked, View, windowSize, type JSX, type ViewStyle } from "nsh";
 import { currentWindow, isAvailable as desktopAvailable } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { hairline } from "../settings/controls";
@@ -10,12 +10,16 @@ import { duration, fade, nudge, slide } from "../ui/motion";
 import type { Fold } from "./fold";
 import type { History } from "./history";
 import { Grip } from "./Grip";
-import { WindowBar } from "./WindowBar";
+import { WINDOW_BAR_H, WindowBar } from "./WindowBar";
 
 /** The thread's narrowest beside the sidebar: a wide sidebar gives way to it in a small window. */
 const THREAD = DOCK.thread;
 /** The conversation height the composer always leaves above it. */
 const FLOW_MIN = space(30);
+/** The shortest main column that holds a new session's composer in its middle. */
+const START_MIN = 520;
+/** An empty composer's height with its status line under the card. */
+const START_REST = 150;
 
 type DesktopLayoutProps = {
   prefs: PrefsStore;
@@ -35,6 +39,8 @@ type DesktopLayoutProps = {
   panel: () => JSX.Element | null;
   /** The composer, given the height the thread column leaves below its header and the conversation's minimum. */
   composer: (height: () => number) => JSX.Element | null;
+  /** The new session's screen, whose composer stands in the middle of the column instead of at its bottom. */
+  start?: { on: () => boolean };
   dialog: () => JSX.Element;
 };
 
@@ -43,6 +49,10 @@ export function DesktopLayout(props: DesktopLayoutProps) {
   const { prefs, settings, fold } = props;
   const headerHeight = signal(0);
   const columnHeight = signal(0);
+  const column = () => columnHeight() || windowSize().height - WINDOW_BAR_H;
+  const centered = computed(() => props.start?.on() === true && column() >= START_MIN);
+  /** The room above the composer: what the conversation takes, or for a new session what puts an empty composer in the middle, which gives way once the composer has reached the column's bottom. */
+  const stage = (): ViewStyle => (centered() ? { flexGrow: 0, flexShrink: 1, flexBasis: Math.round((column() - START_REST) / 2) } : { flex: 1 });
   if (desktopAvailable) {
     const win = currentWindow();
     effect(() => {
@@ -148,13 +158,14 @@ export function DesktopLayout(props: DesktopLayoutProps) {
         >
           <View testID="thread-row" class="flex-1 flex-row" style={{ position: "relative", minHeight: 0 }} onLayout={(e) => props.onRow(e.bounds.size.width)}>
             <View class="flex-1" style={{ minWidth: 0, minHeight: 0 }} onLayout={(e) => columnHeight.set(e.bounds.size.height)}>
-              <View testID="thread-stage" class="flex-1" style={{ position: "relative", minHeight: 0 }}>
+              <View testID="thread-stage" style={{ position: "relative", minHeight: 0, ...stage() }}>
                 <View onLayout={(e) => headerHeight.set(e.bounds.size.height)}>{props.header()}</View>
                 <View class="flex-1" style={{ minHeight: 0 }}>
                   {props.flow()}
                 </View>
               </View>
               {props.composer(() => Math.max(0, columnHeight() - headerHeight() - FLOW_MIN))}
+              {centered() ? <View style={{ flex: 1, minHeight: 0 }} /> : null}
             </View>
             <View class={props.panelOver() ? "bg-background" : undefined} style={props.panelOver() ? { flexDirection: "row", position: "absolute", top: headerHeight(), right: 0, bottom: 0, zIndex: 3 } : { flexDirection: "row", flexShrink: 0 }}>
               {props.panel()}

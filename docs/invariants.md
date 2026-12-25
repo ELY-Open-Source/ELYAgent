@@ -879,7 +879,7 @@ T103 建立（2026-12-17）。来源：当时 `TASKS.md` 的任务记录（现�
 | B760 | T222 | app/src/flow/model.ts | a result that came a turn later and named its call made a second row, while the first showed the call as running for good | I59 | flow:unended-call-takes-its-result: an update to a call not ended goes into its row whatever turn it comes in; an id used again after its call ended is a new call |
 | B761 | T213 | app/ext/ely-app/src/fonts.rs | on macOS lines of a text in the interface font stood 13 pt farther apart than set (33 instead of 20), as IBM Plex Sans SC carries a line gap of a whole em that CoreText adds to a set line height; 0.1.8 has it too | I69 | app.ui:lines-at-their-height: for the three weights, at line heights 16 to 40, n lines are n line heights tall |
 
-## 疑似违反（175）
+## 疑似违反（176）
 
 来源：known open 指 `TASKS.md` 里记为未解决、调研时对照当前代码复核过；new 指通读代码时发现；verified 指逐行复读过。T103 时这些都没有运行复现；处理任务复现并修复的，在把握一列写明修复、对应的 bug 与测试，复现不了的写明原因。
 
@@ -1060,6 +1060,7 @@ T103 建立（2026-12-17）。来源：当时 `TASKS.md` 的任务记录（现�
 | V177 | I82 | app/src/composer/state.ts (touched, loaded) | T227: words typed before the stored drafts are read back, a moment after the app starts, take the place of the stored draft of that session | known limit | low；原有行为，只在启动后读盘那一下；粘贴、拖入与 ↑ 已改成等读回 | T227 |
 | V178 | I11 | core/src/session/queue.rs (Offer, answered) | T229: a queued message offered to a running turn may reach the agent twice: when the agent says it took it more than 10 s after that turn ended; when it took it but the connection ended before it said so; and when session.json could not be saved after it was taken and Core loses power before the next save | known limit | low；三种都要 agent 晚答、断线或写盘失败正好碰上；不会丢，只会重发 | T229 |
 | V179 | I11 | core/src/session/disk.rs (reconcile_joined) | T229 review 2: a message taken into a turn, saved in session.json but not yet in the thread when Core lost power, is written by the next start; a Core older than this one ignores that note and drops it at its next save | known limit | low；要断电后换回旧版 Core 才会碰到；agent 已收到，少的是对话里那一行 | T229 |
+| V180 | I53 | core/src/session/mod.rs (save_meta), core/src/store.rs (sync) | T229 end-to-end loop: session.json and the thread are flushed to disk while the lock over every session is held, so one slow flush holds up every reply of Core; a flush of 24 s was seen in WSL under load, and the app, silent for 30 s, ended the connection and dialled again | known limit | low；原有行为；没有丢消息，存完即恢复；要改成锁外落盘得动所有会话的存盘次序，这一版不改 | T229 |
 
 ## 证明
 

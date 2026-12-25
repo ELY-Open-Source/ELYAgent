@@ -893,6 +893,8 @@ function App(props: { prefs: PrefsStore }) {
         )
       }
       composer={(height) => (automations.open() ? null : renderComposer(undefined, height))}
+      // The first-run card has the column's middle itself.
+      start={{ on: () => isDraft() && !automations.open() && !firstRun.shown() }}
       dialog={() => (
         <>
           <DeleteDialog target={deleteTarget} online={machineOnline} onConfirm={deleteSession} onClose={() => deleteTarget.set(null)} />

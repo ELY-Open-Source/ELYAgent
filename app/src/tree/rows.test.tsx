@@ -225,3 +225,29 @@ test("T223: a row with its keys bared that leaves the list, its folder folded, i
     expect([way, app.count("id:swipe-archive:local:a")]).toEqual([way, 0]);
   }
 });
+
+test("T231: Needs attention's arrow points right while a press lists all of it and down while a press goes back to three; with three or fewer, or the open session past the third, there is nothing to fold and no arrow", async () => {
+  const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "single" } });
+  const at = Date.now();
+  const asks = (n: number) => app.host.send("grid", Array.from({ length: n }, (_, i) => ({ id: `ask${i}`, dir: "/work/pay", agent: "claude", title: `ask${i}`, status: "waiting", goal: false, permits: ["p"], created: at, active: at - i * 1000, rev: 1 })));
+  const head = () => [app.accessibility("id:section:inbox")!.role, app.accessibility("id:section:inbox")!.expanded ?? null, app.shows("id:session:local:ask4")];
+  await asks(5);
+  await app.waitFor("id:section:more");
+  expect(head()).toEqual(["button", false, false]);
+  await app.press("id:section:inbox");
+  await app.waitFor("id:session:local:ask4");
+  expect(head()).toEqual(["button", true, true]);
+  await app.press("id:section:inbox");
+  await app.waitFor("id:section:more");
+  expect(head()).toEqual(["button", false, false]);
+  await app.press("id:section:more");
+  await app.press("id:session:local:ask4");
+  await app.waitUntil(() => app.accessibility("id:session:local:ask4")!.selected === true);
+  expect(head()).toEqual(["header", null, true]);
+  await app.press("id:session:local:ask0");
+  await app.waitUntil(() => head()[0] === "button");
+  expect(head()).toEqual(["button", true, true]);
+  await asks(3);
+  await app.waitUntil(() => head()[0] === "header");
+  expect(head()).toEqual(["header", null, false]);
+});
