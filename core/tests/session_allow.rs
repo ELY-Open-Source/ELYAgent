@@ -96,8 +96,8 @@ async fn an_answer_for_the_session_covers_it_across_a_restart_until_the_permissi
         sessions.delete(s).await.unwrap();
     }
     fs::remove_dir_all(&root).unwrap();
-    assert_eq!(options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["allow", SESSION, "reject"]);
-    assert_eq!(options[1], Permit { id: SESSION.into(), name: "Allow touch for session".into(), kind: PermissionOptionKind::AllowAlways, scope: Some(Scope::Session), covers: vec!["touch".into()] });
+    assert_eq!(options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["allow", "reject", SESSION]);
+    assert_eq!(options[2], Permit { id: SESSION.into(), name: "Allow touch for session".into(), kind: PermissionOptionKind::AllowAlways, scope: Some(Scope::Session), covers: vec!["touch".into()] });
     assert_eq!(ends, [Resolution::Chosen(SESSION.into())]);
     assert!(!covered, "the next request of the kind is not asked");
     assert!(risky && risky_options.iter().all(|o| o.scope.is_none()), "one that may destroy is, and offers no such answer: {risky_options:?}");

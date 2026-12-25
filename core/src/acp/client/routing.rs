@@ -184,11 +184,10 @@ pub(super) fn ask(routes: &Routes, sinks: &Sinks, shared: &UnboundedSender<(Stri
         return reply(selected(once.clone())).map(|()| None);
     }
     let mut options: Vec<Permit> = request.options.iter().map(|o| Permit { id: o.option_id.to_string(), name: o.name.clone(), kind: o.kind, scope: None, covers: Vec::new() }).collect();
-    if let Some((once, cover)) = &session
-        && let Some(at) = options.iter().position(|o| o.id == *once)
-    {
+    if let Some((_, cover)) = &session {
         let name = if cover.items.is_empty() { "Allow for session".to_owned() } else { format!("Allow {} for session", cover.items.join(", ")) };
-        options.insert(at + 1, Permit { id: SESSION.to_owned(), name, kind: PermissionOptionKind::AllowAlways, scope: Some(Scope::Session), covers: cover.items.clone() });
+        // Last, as a long list of programs would push the agent's own way to refuse out of a small screen.
+        options.push(Permit { id: SESSION.to_owned(), name, kind: PermissionOptionKind::AllowAlways, scope: Some(Scope::Session), covers: cover.items.clone() });
     }
     let open = match open(asks, &sid, options.iter().map(|o| o.id.clone()).collect(), Reply::Permit(reply, session)) {
         Ok(open) => open,

@@ -104,8 +104,8 @@ async fn ask_mode_forwards_requests_and_the_users_choice_decides() {
     fs::remove_dir_all(&root).unwrap();
     let options = vec![
         Permit { id: "allow".into(), name: "Allow".into(), kind: PermissionOptionKind::AllowOnce, scope: None, covers: Vec::new() },
-        Permit { id: SESSION.into(), name: "Allow touch for session".into(), kind: PermissionOptionKind::AllowAlways, scope: Some(Scope::Session), covers: vec!["touch".into()] },
         Permit { id: "reject".into(), name: "Reject".into(), kind: PermissionOptionKind::RejectOnce, scope: None, covers: Vec::new() },
+        Permit { id: SESSION.into(), name: "Allow touch for session".into(), kind: PermissionOptionKind::AllowAlways, scope: Some(Scope::Session), covers: vec!["touch".into()] },
     ];
     assert!(
         matches!(asked.last(), Some(Kind::Permission { id, tool: Some(tool), options: o, outcome: None, .. }) if *id == ask && tool.id == "touch" && *o == options),

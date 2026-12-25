@@ -148,10 +148,10 @@ test("T229: a phone numbers a question's options and the user's own words too", 
   expect(["1", "2", "3"].map((d) => app.shows(`text:${d}`))).toEqual([true, true, true]);
 });
 
-/** A request with the option Ely adds for the rest of the session between the agent's own. */
+/** A request with the option Ely adds for the rest of the session after the agent's own. */
 const permit = (kind: string, covers?: string[]) => ({
   id: "p",
-  request: { tool: { id: "t", title: "do it", kind }, options: [{ id: "once", name: "Allow", kind: "allow_once" }, { id: "ely:session", name: "raw", kind: "allow_always", scope: "session", ...(covers ? { covers } : {}) }, { id: "no", name: "Reject", kind: "reject_once" }] },
+  request: { tool: { id: "t", title: "do it", kind }, options: [{ id: "once", name: "Allow", kind: "allow_once" }, { id: "no", name: "Reject", kind: "reject_once" }, { id: "ely:session", name: "raw", kind: "allow_always", scope: "session", ...(covers ? { covers } : {}) }] },
 });
 const SESSION = "id:approval-option:ely:session";
 
@@ -177,8 +177,8 @@ test("T229: the session option names what it covers, commands in the code font a
   expect(font("docs.rs")).toBe(plain);
 });
 
-for (const [platform, height] of [["windows", 700], ["ios", 700]] as const)
-  test(`T229: 320 wide on ${platform} a long list wraps whole inside its option, and the numbers and other options keep their places`, async () => {
+for (const [platform, height] of [["windows", 700], ["ios", 700], ["ios", 480]] as const)
+  test(`T229: 320 wide and ${height} high on ${platform} a long list wraps whole inside its option, and the numbers and other options, the one that refuses in view, keep their places`, async () => {
     const app = await open("./Approval.fixture.tsx", { width: 320, height, platform });
     const at = (id: string) => app.layout(`id:approval-option:${id}`)!;
     const number = (n: number) => app.layout(`text:${n}`)!;
@@ -193,7 +193,9 @@ for (const [platform, height] of [["windows", 700], ["ios", 700]] as const)
     expect([at("once").height, at("no").height, number(1).x, number(2).x, number(2).width, number(3).x]).toEqual(short);
     const [row, words, card] = [at("ely:session"), app.layout(`text:${said}`)!, app.layout("id:approval")!];
     expect([row.height > line * 2, words.y >= row.y, words.y + words.height <= row.y + row.height, words.x + words.width <= row.x + row.width]).toEqual([true, true, true, true]);
-    expect([row.x + row.width <= card.x + card.width, at("no").y >= row.y + row.height, card.x + card.width <= 320]).toEqual([true, true, true]);
+    expect([row.x + row.width <= card.x + card.width, row.y >= at("no").y + at("no").height, card.x + card.width <= 320]).toEqual([true, true, true]);
+    const shown = app.layout("id:approval-options")!;
+    expect(at("no").y + at("no").height <= shown.y + shown.height).toBe(true);
     expect(app.accessibility(SESSION)?.label).toBe(said);
   });
 
