@@ -11,7 +11,8 @@
 - `app/`：NSH 应用（TSX），一套代码出五个平台。`src/` 下按界面分目录，`net/` 是 Core 客户端，`ui/` 是组件入口、尺寸与动效，`protocol/` 是生成的类型；`ext/ely-app` 是应用自己的原生扩展（拉起与替换 Core、主题色卡、字体），`ext/ely-tailscale` 是手机端内嵌的 Tailscale。
 - `tailnet/`：Go，随 Core 分发的 Tailscale 助手 `ely-tailnet`。
 - `hub-cloudflare/`：TypeScript Worker，自包含；四个源文件、`wrangler.jsonc` 与 `package.json` 编进 Core，供一键部署。
-- `packaging/`、`.github/workflows/release.yml`：安装包与发布。`scripts/`：远程执行、手机端 Tailscale 构建、不变量核对。
+- `packaging/`、`.github/workflows/release.yml`：安装包与发布。`scripts/`：远程执行、手机端 Tailscale 构建、不变量核对、README 插图（`readme_art.py` 生成 `.github/assets/*.svg`，不手改；要 fontTools）。
+- `README.md` 与 `README.zh-CN.md` 同改；截图用假数据，机器名、用户名与路径不用真的。
 
 ## Core 的约定
 
