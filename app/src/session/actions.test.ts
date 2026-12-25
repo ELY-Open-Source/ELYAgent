@@ -296,3 +296,26 @@ test("T207: enabling every model of an agent lists the agents once, after the la
   for (let i = 0; i < 5; i++) await rpc.updateAgent("m", { op: "model", agent: "claude", model: `m${i}`, on: true }, i === 4);
   expect(calls).toEqual([...Array(5).fill("agents.update"), "agents.list"]);
 });
+
+test("T221: why a skill's switch failed goes with the machine it failed on, also when that failure comes after it left and another of its id came", async () => {
+  const fails: ((e: Error) => void)[] = [];
+  const machine = () => ({ listed: () => true, call: () => new Promise((_, reject) => fails.push(reject)) }) as unknown as Core;
+  let core: Core | null = machine();
+  const rpc = createMachineRpc(() => core, machineCatalogs(() => core, () => null));
+  const flip = () => rpc.switchSkill("ely-work", { agent: "a", name: "tidy", enabled: false }).catch(() => {});
+  const why = () => rpc.skillsFailure("ely-work", "a", "tidy");
+  const first = flip();
+  fails.shift()!(new Failed({ kind: "io", message: "disk" }));
+  await first;
+  expect(why()).toContain("disk");
+  rpc.dropMachine("ely-wo");
+  expect(why()).toContain("disk");
+  rpc.dropMachine("ely-work");
+  expect(why()).toBeNull();
+  const late = flip();
+  core = null;
+  rpc.dropMachine("ely-work");
+  fails.shift()!(new Failed({ kind: "io", message: "closed" }));
+  await late;
+  expect(why()).toBeNull();
+});

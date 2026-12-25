@@ -176,3 +176,150 @@ tool.kind.switch_mode:
 tool.kind.other:
   en: "Other tool"
   zh-CN: "其他工具"
+flow.calls.read.other:
+  en: "Read %{n} files"
+  zh-CN: "读了 %{n} 个文件"
+flow.calls.read.one:
+  en: "Read %{n} file"
+  zh-CN: "读了 %{n} 个文件"
+flow.calls.search.other:
+  en: "Searched %{n} times"
+  zh-CN: "搜索了 %{n} 次"
+flow.calls.search.one:
+  en: "Searched %{n} time"
+  zh-CN: "搜索了 %{n} 次"
+flow.calls.run.other:
+  en: "Ran %{n} commands"
+  zh-CN: "运行了 %{n} 条命令"
+flow.calls.run.one:
+  en: "Ran %{n} command"
+  zh-CN: "运行了 %{n} 条命令"
+flow.calls.edit.other:
+  en: "Edited %{n} files"
+  zh-CN: "修改了 %{n} 个文件"
+flow.calls.edit.one:
+  en: "Edited %{n} file"
+  zh-CN: "修改了 %{n} 个文件"
+flow.calls.fetch.other:
+  en: "Fetched %{n} pages"
+  zh-CN: "访问了 %{n} 个网页"
+flow.calls.fetch.one:
+  en: "Fetched %{n} page"
+  zh-CN: "访问了 %{n} 个网页"
+flow.calls.other.other:
+  en: "%{n} other calls"
+  zh-CN: "其他 %{n} 次调用"
+flow.calls.other.one:
+  en: "%{n} other call"
+  zh-CN: "其他 %{n} 次调用"
+flow.calls.read.running.other:
+  en: "Reading %{n} files"
+  zh-CN: "正在读 %{n} 个文件"
+flow.calls.read.running.one:
+  en: "Reading %{n} file"
+  zh-CN: "正在读 %{n} 个文件"
+flow.calls.search.running.other:
+  en: "Running %{n} searches"
+  zh-CN: "正在进行 %{n} 次搜索"
+flow.calls.search.running.one:
+  en: "Running %{n} search"
+  zh-CN: "正在进行 %{n} 次搜索"
+flow.calls.run.running.other:
+  en: "Running %{n} commands"
+  zh-CN: "正在运行 %{n} 条命令"
+flow.calls.run.running.one:
+  en: "Running %{n} command"
+  zh-CN: "正在运行 %{n} 条命令"
+flow.calls.edit.running.other:
+  en: "Editing %{n} files"
+  zh-CN: "正在修改 %{n} 个文件"
+flow.calls.edit.running.one:
+  en: "Editing %{n} file"
+  zh-CN: "正在修改 %{n} 个文件"
+flow.calls.fetch.running.other:
+  en: "Fetching %{n} pages"
+  zh-CN: "正在访问 %{n} 个网页"
+flow.calls.fetch.running.one:
+  en: "Fetching %{n} page"
+  zh-CN: "正在访问 %{n} 个网页"
+flow.calls.other.running.other:
+  en: "Running %{n} other calls"
+  zh-CN: "正在执行 %{n} 次其他调用"
+flow.calls.other.running.one:
+  en: "Running %{n} other call"
+  zh-CN: "正在执行 %{n} 次其他调用"
+flow.calls.failed:
+  en: "%{n} failed"
+  zh-CN: "%{n} 次失败"
+flow.worked:
+  en: "Worked for %{t}"
+  zh-CN: "用时 %{t}"
+flow.quote:
+  en: "Quote"
+  zh-CN: "引用"
+flow.regenerate:
+  en: "Regenerate"
+  zh-CN: "重新生成"
+flow.regenerate.confirm:
+  en: "Undo files changed in this turn and regenerate?"
+  zh-CN: "将撤销本轮的文件修改并重新生成？"
+flow.latest:
+  en: "Jump to latest"
+  zh-CN: "回到最新"
+flow.latest.new:
+  en: "Jump to latest, new content"
+  zh-CN: "回到最新，有新内容"
+flow.answer.copy:
+  en: "Copy response"
+  zh-CN: "复制回答"
+composer.drop:
+  en: "Drop to attach"
+  zh-CN: "松开以添加"
+composer.attach.unsupported:
+  en: "Only images or files in the session folder are supported"
+  zh-CN: "仅支持图片或会话文件夹内的文件"
+composer.question.custom:
+  en: "Type your own"
+  zh-CN: "自行输入"
+composer.question.submit:
+  en: "Submit"
+  zh-CN: "提交"
+composer.question.skip:
+  en: "Skip"
+  zh-CN: "跳过"
+composer.question.answered:
+  en: "Answered"
+  zh-CN: "已回答"
+composer.question.skipped:
+  en: "Skipped"
+  zh-CN: "已跳过"
+composer.queue.steer:
+  en: "Steer"
+  zh-CN: "中途发送"
+composer.queue.steer_failed:
+  en: "Agent is busy; message remains queued"
+  zh-CN: "当前无法插入，消息仍在队列中"
+flow.idle.one:
+  en: "No activity for %{n} minute"
+  zh-CN: "已 %{n} 分钟无动态"
+flow.idle.other:
+  en: "No activity for %{n} minutes"
+  zh-CN: "已 %{n} 分钟无动态"
+composer.context.compact:
+  en: "Compact context"
+  zh-CN: "压缩上下文"
+composer.permit.session:
+  en: "Allow for session"
+  zh-CN: "本会话始终允许"
+flow.resumed:
+  en: "Resumed after restart"
+  zh-CN: "重启后已继续"
+flow.limit.waiting:
+  en: "Limit reached, resuming in %{t}"
+  zh-CN: "额度已用完，%{t} 后继续"
+panel.worker.running:
+  en: "Running"
+  zh-CN: "运行中"
+panel.worker.waiting:
+  en: "Waiting"
+  zh-CN: "排队中"

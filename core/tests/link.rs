@@ -287,8 +287,8 @@ async fn link_set_persists_connects_uplink_coalesces_watched_events_and_stops_on
     hub.allow_code("ABCD2345", "m_self0001", "tok_machine_secret_1");
     *hub.state.rate_limit_code.lock().unwrap() = Some("99999999".to_owned());
     hub.set_peers(vec![
-        Machine { id: "m_self0001".into(), name: "Self".into(), online: true },
-        Machine { id: "m_peer0002".into(), name: "MacBook".into(), online: true },
+        Machine { id: "m_self0001".into(), name: "Self".into(), online: true, login: None },
+        Machine { id: "m_peer0002".into(), name: "MacBook".into(), online: true, login: None },
     ]);
 
     let core = Core::open(&dir, &dir, "local_tok".into(), OsString::new()).unwrap();
@@ -319,7 +319,15 @@ async fn link_set_persists_connects_uplink_coalesces_watched_events_and_stops_on
 
     let saved = SavedLink::load(&dir).unwrap().unwrap();
     assert_eq!(saved, SavedLink::Cloudflare { url: hub.base_url.clone(), id: "m_self0001".into(), token: "tok_machine_secret_1".into() });
-    let status = call_ws(&mut ws, 7, Call::LinkGet).await;
+    // The hub hears of the connection a moment before Core marks itself online.
+    let mut status = call_ws(&mut ws, 7, Call::LinkGet).await;
+    for _ in 0..100 {
+        if status["reply"]["result"]["online"] == true {
+            break;
+        }
+        sleep(Duration::from_millis(20)).await;
+        status = call_ws(&mut ws, 7, Call::LinkGet).await;
+    }
     assert_eq!(status["reply"]["result"], json!({ "via": { "via": "cloudflare", "url": hub.base_url }, "online": true, "revoked": false, "expired": false }));
     assert!(!status.to_string().contains("tok_machine_secret_1"));
 
@@ -335,7 +343,7 @@ async fn link_set_persists_connects_uplink_coalesces_watched_events_and_stops_on
         .unwrap();
     assert_eq!(machines.len(), 2);
     assert_eq!(machines[0].id, "local");
-    assert_eq!(machines[1], Machine { id: "m_peer0002".into(), name: "MacBook".into(), online: true });
+    assert_eq!(machines[1], Machine { id: "m_peer0002".into(), name: "MacBook".into(), online: true, login: None });
 
     // 3. Remote tunnel through /api/uplink: hello arrives, loopback-only link.get/link.set are forbidden, sessions.list works.
     hub.send_cmd(HubCmd::Open("c_remote_1".into()));
@@ -449,6 +457,9 @@ async fn link_set_persists_connects_uplink_coalesces_watched_events_and_stops_on
     drop(core3);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A second less what a busy machine may delay one frame on its way here: Core spaces them as it sends.
+const RATE_SECOND: Duration = Duration::from_millis(950);
 
 #[tokio::test]
 async fn uplink_coalesces_watched_thread_to_at_most_4_fps_and_drops_unwatched_threads() {
@@ -691,7 +702,7 @@ async fn uplink_coalesces_watched_thread_to_at_most_4_fps_and_drops_unwatched_th
     let expected_multi: Vec<u64> = ((base_seq + 1)..=(base_seq + saw_c1.len() as u64)).collect();
     assert_eq!(saw_c1, expected_multi);
     for (i, t) in multi_times.iter().enumerate() {
-        let in_sec = multi_times[i..].iter().take_while(|u| **u < *t + Duration::from_secs(1)).count();
+        let in_sec = multi_times[i..].iter().take_while(|u| **u < *t + RATE_SECOND).count();
         assert!(in_sec <= 4, "two watchers exceeded 4 uplink frames/s for one thread: {multi_times:?}");
     }
 

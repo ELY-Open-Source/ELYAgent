@@ -1,4 +1,4 @@
-# Allowed in Cargo.toml and refused in src/lib.rs, so for the library and its unit tests.
+# Allowed in Cargo.toml and refused in src/lib.rs and src/main.rs, so for all of Core with its unit tests but not for tests/ and examples/.
 disallowed-methods = [
     { path = "std::process::Command::spawn", reason = "take start::spawn" },
     { path = "std::process::Command::output", reason = "take start::output" },

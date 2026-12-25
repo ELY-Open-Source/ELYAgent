@@ -3,4 +3,8 @@
 /**
  * One entry of `GET /api/machines`, the same shape the hub returns.
  */
-export type Machine = { id: string, name: string, online: boolean, };
+export type Machine = { id: string, name: string, online: boolean, 
+/**
+ * The Tailscale login the machine belongs to, as names repeat across logins; absent on the others and from an older helper.
+ */
+login?: string, };

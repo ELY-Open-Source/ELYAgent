@@ -1,4 +1,5 @@
 import { expect, test } from "nsh/test";
+import { headAfter, NO_HEAD } from "../net/core";
 import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { Tool } from "../protocol/Tool";
 import { BlockCache, blocks, clip, CLIP_CHARS, CLIP_LINES, contentText, DIFF_LINES, duration, rows, stuckReason, titleIsCommand, toolFacts, toolGlyph, toolTitle, toolView } from "./model";
@@ -128,7 +129,7 @@ test("A109: every step is a row of its own in the order it started; thought chun
     ev({ type: "thought", text: "a", at: 200 }),
     ev({ type: "thought", text: "b", at: 300 }),
     ev({ type: "text", text: "mid", at: 400 }),
-    ev({ type: "tool", id: "t", kind: "edit", status: "failed", at: 500 }),
+    ev({ type: "tool", id: "t", title: "T", kind: "edit", status: "failed", at: 500 }),
     ev({ type: "text", text: "answer", at: 900 }),
     ev({ type: "consult", role: "reviewer", ms: 5, at: 950 }),
     ev({ type: "user", text: "chat", at: 1000 }),
@@ -155,7 +156,7 @@ test("a tool id used again in a later turn is a new call in that turn", () => {
 
 test("text written while a tool call runs stays where it was written once the call ends", () => {
   seq = 0;
-  const events = [ev({ type: "user", text: "go" }), ev({ type: "tool", id: "t", status: "in_progress" }), ev({ type: "text", text: "progress" }), ev({ type: "tool", id: "t", status: "completed" }), ev({ type: "text", text: "done" })];
+  const events = [ev({ type: "user", text: "go" }), ev({ type: "tool", id: "t", title: "T", status: "in_progress" }), ev({ type: "text", text: "progress" }), ev({ type: "tool", id: "t", status: "completed" }), ev({ type: "text", text: "done" })];
   expect(rows(blocks(events.slice(0, 3))).map((r) => r.key)).toEqual(["user:1", "tool:2", "text:3"]);
   expect(rows(blocks(events)).map((r) => r.key)).toEqual(["user:1", "tool:2", "text:3", "text:5"]);
 });
@@ -201,7 +202,7 @@ test("a turn's plan follows its last tool call, then its reply, errors, Goal don
   const list = blocks([
     ev({ type: "user", text: "go", turn: 3 }),
     ev({ type: "plan", steps: [step("a", "in_progress"), step("b", "pending")] }),
-    ev({ type: "tool", id: "t", kind: "edit" }),
+    ev({ type: "tool", id: "t", title: "T", kind: "edit" }),
     ev({ type: "plan", steps: [step("a", "completed"), step("b", "completed")] }),
     ev({ type: "text", text: "done" }),
     ev({ type: "error", message: "boom", kind: "agent" }),
@@ -219,7 +220,7 @@ test("a turn's plan follows its last tool call, then its reply, errors, Goal don
   expect(out[7]).toEqual({ type: "changes", key: "changes:3", turn: 3, settled: true });
   expect(rows(list, out)[7]).toBe(out[7]);
   seq = 0;
-  expect(rows(blocks([ev({ type: "user", text: "go" }), ev({ type: "tool", id: "t" })])).map((r) => r.key)).toEqual(["user:1", "tool:2"]);
+  expect(rows(blocks([ev({ type: "user", text: "go" }), ev({ type: "tool", id: "t", title: "T" })])).map((r) => r.key)).toEqual(["user:1", "tool:2"]);
 });
 
 test("a running status with a turn other than its user message's opens that turn; a turn's changes settle once a later turn shows agent output", () => {
@@ -228,7 +229,7 @@ test("a running status with a turn other than its user message's opens that turn
     ev({ type: "user", text: "go", turn: 7 }),
     ev({ type: "status", status: "running", turn: 7 }),
     ev({ type: "plan", steps: [{ content: "a", priority: "medium", status: "pending" }] }),
-    ev({ type: "tool", id: "t", kind: "edit" }),
+    ev({ type: "tool", id: "t", title: "T", kind: "edit", status: "completed" }),
     ev({ type: "error", message: "x", kind: "agent" }),
     ev({ type: "status", status: "running", turn: 8 }),
     ev({ type: "consult", role: "reviewer", ms: 5 }),
@@ -236,7 +237,7 @@ test("a running status with a turn other than its user message's opens that turn
   const early = rows(blocks(head));
   expect(early.map((r) => r.key)).toEqual(["user:1", "tool:4", "plan:3", "error:5", "changes:7", "retry:6", "consult:7"]);
   expect(early[4]).toMatchObject({ turn: 7, settled: false });
-  const out = rows(blocks([...head, ev({ type: "plan", steps: [] }), ev({ type: "tool", id: "t", kind: "edit" })]), early);
+  const out = rows(blocks([...head, ev({ type: "plan", steps: [] }), ev({ type: "tool", id: "t", title: "T", kind: "edit" })]), early);
   expect(out.map((r) => r.key)).toEqual(["user:1", "tool:4", "plan:3", "error:5", "changes:7", "retry:6", "consult:7", "tool:9", "plan:8", "changes:8"]);
   expect(out[4]).toMatchObject({ turn: 7, settled: true });
   expect(out[9]).toMatchObject({ turn: 8, settled: false });
@@ -245,15 +246,15 @@ test("a running status with a turn other than its user message's opens that turn
     ev({ type: "user", text: "go", turn: 7 }),
     ev({ type: "status", status: "waiting" }),
     ev({ type: "status", status: "running", turn: 8 }),
-    ev({ type: "tool", id: "t", kind: "edit" }),
+    ev({ type: "tool", id: "t", title: "T", kind: "edit" }),
     ev({ type: "status", status: "waiting" }),
   ]));
   expect(resumed.map((r) => r.key)).toEqual(["user:1", "retry:3", "tool:4", "changes:8"]);
   expect(resumed[3]).toMatchObject({ turn: 8 });
   seq = 0;
-  const page = rows(blocks([ev({ type: "status", status: "running", turn: 5 }), ev({ type: "tool", id: "t", kind: "edit", at: 9 })]));
+  const page = rows(blocks([ev({ type: "status", status: "running", turn: 5 }), ev({ type: "tool", id: "t", title: "T", kind: "edit", at: 9 })]));
   expect(page.map((r) => r.key)).toEqual(["retry:1", "tool:2", "changes:5"]);
-  const whole = rows(blocks([{ seq: 0, at: 0, type: "user", text: "go", turn: 5 } as ThreadEvent, { seq: 1, at: 0, type: "status", status: "running", turn: 5 } as ThreadEvent, { seq: 2, at: 9, type: "tool", id: "t", kind: "edit" } as ThreadEvent]), page);
+  const whole = rows(blocks([{ seq: 0, at: 0, type: "user", text: "go", turn: 5 } as ThreadEvent, { seq: 1, at: 0, type: "status", status: "running", turn: 5 } as ThreadEvent, { seq: 2, at: 9, type: "tool", id: "t", title: "T", kind: "edit" } as ThreadEvent]), page);
   expect(whole.map((r) => r.key)).toEqual(["user:0", "tool:2", "changes:5"]);
   expect(whole[2]).toBe(page[2]);
   seq = 0;
@@ -264,7 +265,7 @@ test("T165 terminal output chunks join as text, the exit code shows on success, 
   seq = 0;
   const at = (ms: number, event: Record<string, unknown>) => ({ seq: ++seq, at: ms, ...event }) as ThreadEvent;
   const [block] = blocks([
-    at(1000, { type: "tool", id: "c", kind: "execute", status: "in_progress", input: { command: "ls" }, content: [{ type: "terminal", terminalId: "c" }] }),
+    at(1000, { type: "tool", id: "c", title: "ls", kind: "execute", status: "in_progress", input: { command: "ls" }, content: [{ type: "terminal", terminalId: "c" }] }),
     at(1200, { type: "tool", id: "c", terminal: "a\n" }),
     at(1500, { type: "tool", id: "c", terminal: "b\n" }),
     at(3400, { type: "tool", id: "c", status: "completed", exit: 0 }),
@@ -326,4 +327,59 @@ test("T165 terminal output chunks join as text, the exit code shows on success, 
   const argv: Tool = { id: "v", kind: "execute", status: "completed", input: { command: ["ls"] }, content: [{ type: "terminal", terminalId: "v" }], output: { exit_code: 0 } };
   expect(toolView(argv)).toEqual({ type: "raw", input: whole('{\n  "command": [\n    "ls"\n  ]\n}'), output: null });
   expect(toolFacts({ tool: { id: "f", kind: "execute", status: "failed", input: { command: ["false"] }, content: [{ type: "content", content: { type: "text", text: "Exit code 2\nboom" } }] }, start: 0, end: 0 })).toEqual({ type: "command", exit: 2, ms: 0 });
+});
+
+test("a call the agent asks permission for before it reports it has its row from the request on, and an update in a later turn goes into the call's own row, output included", () => {
+  seq = 0;
+  const list = blocks([
+    ev({ type: "user", text: "go", turn: 1 }),
+    ev({ type: "permission", id: "p", tool: { id: "g", title: "Run ls", kind: "execute", status: "pending" }, options: [] }),
+    ev({ type: "permission", id: "p", outcome: "rejected" }),
+    ev({ type: "tool", id: "g", status: "completed" }),
+    ev({ type: "user", text: "next", turn: 2 }),
+    ev({ type: "tool", id: "g", output: "late" }),
+    ev({ type: "tool", id: "none", output: "never named" }),
+  ]);
+  expect(list.map((b) => b.key)).toEqual(["user:1", "tool:2", "user:5"]);
+  expect(list[1]).toMatchObject({ tool: { id: "g", title: "Run ls", status: "completed", output: "late" }, first: 2, last: 6 });
+});
+
+test("a call and the request for permission it needs make one row, whichever comes first; a request after its call's row was dropped shows by itself until the page with the call is back", () => {
+  const user = { seq: 1, at: 1, type: "user", text: "go", turn: 1 } as ThreadEvent;
+  const call = (seq: number) => ({ seq, at: seq, type: "tool", id: "g", title: "Run ls", kind: "execute", status: "pending" }) as ThreadEvent;
+  const request = (seq: number) => ({ seq, at: seq, type: "permission", id: "p", tool: { id: "g", title: "Allow ls?", kind: "execute" }, options: [] }) as ThreadEvent;
+  const done = { seq: 4, at: 4, type: "tool", id: "g", status: "completed" } as ThreadEvent;
+  for (const [name, events] of [["request first", [user, request(2), call(3), done]], ["call first", [user, call(2), request(3), done]]] as const) {
+    const calls = rows(blocks(events)).filter((r) => r.type === "tool");
+    expect([name, calls.map((r) => [r.key, r.tool.title, r.tool.status])]).toEqual([name, [["tool:2", "Run ls", "completed"]]]);
+  }
+  const text = { seq: 3, at: 3, type: "text", text: "a" } as ThreadEvent;
+  const all = [user, call(2), text, request(4)];
+  const cache = new BlockCache();
+  const head = headAfter(NO_HEAD, all.slice(0, 2));
+  cache.update([text], head);
+  expect(cache.update([text, request(4)], head).map((b) => b.key)).toEqual(["text:3", "tool:4"]);
+  expect(cache.update(all).map((b) => b.key)).toEqual(["user:1", "tool:2", "text:3"]);
+});
+
+test("a named event of a call that has not ended goes into its row, whatever turn it comes in, and the turn that brings it still shows its changes; one of a call that has ended starts a new one", () => {
+  for (const [status, keys] of [
+    ["in_progress", ["user:1", "tool:2", "changes:1", "user:4", "text:6", "changes:2"]],
+    [undefined, ["user:1", "tool:2", "changes:1", "user:4", "text:6", "changes:2"]],
+    ["completed", ["user:1", "tool:2", "changes:1", "user:4", "tool:5", "text:6", "changes:2"]],
+    ["failed", ["user:1", "tool:2", "changes:1", "user:4", "tool:5", "text:6", "changes:2"]],
+  ] as const) {
+    seq = 0;
+    const list = blocks([
+      ev({ type: "user", text: "go", turn: 1 }),
+      ev({ type: "tool", id: "g", title: "Run", kind: "execute", status }),
+      ev({ type: "status", status: "waiting" }),
+      ev({ type: "user", text: "next", turn: 2 }),
+      ev({ type: "tool", id: "g", title: "Run it", status: "completed", output: "out" }),
+      ev({ type: "text", text: "done" }),
+    ]);
+    expect([status, rows(list).map((r) => r.key)]).toEqual([status, keys]);
+    const last = list.findLast((b) => b.type === "tool");
+    expect(last).toMatchObject({ tool: { id: "g", title: "Run it", status: "completed", output: "out" }, last: 5 });
+  }
 });

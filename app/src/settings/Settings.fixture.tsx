@@ -144,7 +144,6 @@ function Fixture() {
               onSettings={() => (settings.wanted() ? closeSettings() : settings.show())}
               settingsOpen={settings.wanted}
               settingsRef={(r) => (settingsBtnRef = r)}
-              settingsCovers
               deferFocus={settings.deferFocus}
               chromeOpacity={settings.treeOpacity}
             />

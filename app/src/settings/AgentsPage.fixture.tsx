@@ -117,6 +117,8 @@ function Fixture() {
   let piLoginTries = 0;
   const pageKey = signal(0);
   const seededAgents = signal<AgentInfo[]>([]);
+  /** The list the app keeps of this machine, null before one arrived. */
+  const sharedAgents = signal<AgentInfo[] | null>(null);
   const seededCatalogs = signal<Record<string, Catalog>>({});
   /** App's shared store: a seeded catalog while its agent is the one last listed. */
   const sharedCatalog = (machineId: string | null, id: string): Catalog | null => {
@@ -139,10 +141,15 @@ function Fixture() {
     }));
 
   // Mirrors App.tsx's single shared fetchAgentsList: both App refresh and AgentsPage share `localAgentsSeq`.
+  const localReads = signal(0);
   const fetchLocalShared = async (): Promise<Agents> => {
     const seq = ++localAgentsSeq;
+    localReads.set(seq);
     const res = await rawList("local");
-    if (seq === localAgentsSeq) syncedLocal.set(res.agents);
+    if (seq === localAgentsSeq) {
+      syncedLocal.set(res.agents);
+      sharedAgents.set(res.agents);
+    }
     return res;
   };
 
@@ -230,12 +237,14 @@ function Fixture() {
     return rawList(machineId, agentId);
   };
 
-  /** How many updates asked for the list after them. */
-  const relists = signal(0);
-  const onUpdate = async (machineId: string, change: AgentChange, relist = true): Promise<void> => {
-    if (relist) relists.set(relists() + 1);
+  /** Applies the change, then lists the agents as the app's own `updateAgent` does. */
+  const onUpdate = async (machineId: string, change: AgentChange, relist = true): Promise<Agents | void> => {
+    await applyChange(machineId, change);
+    if (relist) return onList(machineId).catch((e) => console.error(`fixture: agents.list after update failed: ${e}`));
+  };
+  const applyChange = async (machineId: string, change: AgentChange): Promise<void> => {
     restricted.set([...restricted(), "agents.update"]);
-    if (change.op === "add_model" && holdUpdate()) await new Promise<void>((r) => (releaseUpdate = r));
+    if ((change.op === "add_model" || change.op === "model") && holdUpdate()) await new Promise<void>((r) => (releaseUpdate = r));
     if (failNextUpdate()) {
       failNextUpdate.set(false);
       throw new Failed({ kind: "unavailable", message: "update for the old version failed" });
@@ -370,6 +379,21 @@ function Fixture() {
           <Text style={{ fontSize: type.small.size }}>hold-update</Text>
         </View>
         <View
+          testID="release-update"
+          role="button"
+          focusable={false}
+          onPress={() => {
+            holdUpdate.set(false);
+            releaseUpdate?.();
+            releaseUpdate = null;
+          }}
+        >
+          <Text style={{ fontSize: type.small.size }}>release-update</Text>
+        </View>
+        <View testID="reopen-page" role="button" focusable={false} onPress={() => pageKey.set(pageKey() + 1)}>
+          <Text style={{ fontSize: type.small.size }}>reopen-page</Text>
+        </View>
+        <View
           testID="fail-release-update"
           role="button"
           focusable={false}
@@ -400,6 +424,7 @@ function Fixture() {
           onPress={() => {
             const list = storeByMachine.local;
             seededAgents.set(cloneAgents(list));
+            sharedAgents.set(seededAgents());
             seededCatalogs.set({ claude: CATALOGS.claude });
             const claude = list.find((a) => a.decl.id === "claude");
             if (claude?.found) claude.found = { ...claude.found, version: { Ok: "3.0.0" } };
@@ -415,6 +440,7 @@ function Fixture() {
           onPress={() => {
             const list = storeByMachine.local;
             seededAgents.set(cloneAgents(list));
+            sharedAgents.set(seededAgents());
             seededCatalogs.set({ claude: { models: [{ id: "claude-3.0.0", name: "Claude 3.0.0" }], current: "claude-3.0.0", levels: [] } });
             const claude = list.find((a) => a.decl.id === "claude");
             if (claude?.found) claude.found = { ...claude.found, version: { Ok: "4.0.0" } };
@@ -432,8 +458,8 @@ function Fixture() {
         <Text testID="composer-choices" accessibilityLabel={choicesSummary()} style={{ fontSize: type.small.size }}>
           choices:{choicesSummary()}
         </Text>
-        <Text testID="relists" accessibilityLabel={String(relists())} style={{ fontSize: type.small.size }}>
-          {`relists:${relists()}`}
+        <Text testID="local-reads" accessibilityLabel={String(localReads())} style={{ fontSize: type.small.size }}>
+          {`reads:${localReads()}`}
         </Text>
         <Text testID="restricted" accessibilityLabel={restricted().join("|")} style={{ fontSize: type.small.size }}>
           restricted:{restricted().join("|")}
@@ -455,7 +481,7 @@ function Fixture() {
                   onList={onList}
                   onLogin={onLogin}
                   onUpdate={onUpdate}
-                  initialAgents={(m) => (m === "local" ? seededAgents() : [])}
+                  listed={(m) => (m === "local" ? sharedAgents() : null)}
                   catalog={sharedCatalog}
                   pollMs={50}
                 />

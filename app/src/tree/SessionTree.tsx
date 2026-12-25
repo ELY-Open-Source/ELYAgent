@@ -50,10 +50,9 @@ export type SessionTreeProps = {
   /** Pins, renames or archives a session; a rejection shows Core's reason over the list. */
   onUpdate?: (target: { machine: string; session: string }, change: Omit<Update, "session">) => Promise<void>;
   onSettings?: () => void;
+  /** Settings is open over this sidebar: the tree locks and fades out with it. */
   settingsOpen?: () => boolean;
   settingsRef?: (ref: ViewRef) => void;
-  /** Settings opens over this sidebar: the tree locks and fades out with it. */
-  settingsCovers?: boolean;
   /** Claims focus restoration when search closes via Escape while the tree is still parked under Settings' reduced-motion close fade. */
   deferFocus?: (fn: () => void) => boolean;
   chromeOpacity?: AnimatedValue;
@@ -543,8 +542,7 @@ export function SessionTree(props: SessionTreeProps) {
     set.set(next);
   };
 
-  const settingsOpen = () => props.settingsOpen?.() ?? false;
-  const locked = () => Boolean(props.settingsCovers && settingsOpen());
+  const locked = () => props.settingsOpen?.() ?? false;
   const settingsHover = signal(false);
   const settingsFocus = signal(false);
   effect(() => {
@@ -815,7 +813,7 @@ export function SessionTree(props: SessionTreeProps) {
           testID="open-settings"
           role="button"
           accessibilityLabel={t("settings.title")}
-          accessibilityState={{ selected: settingsOpen() }}
+          accessibilityState={{ selected: locked() }}
           focusable={true}
           onPress={props.onSettings}
           onMouseEnter={() => settingsHover.set(true)}
@@ -836,13 +834,11 @@ export function SessionTree(props: SessionTreeProps) {
               pointerEvents: "none",
               opacity: props.chromeOpacity,
               backgroundColor:
-                settingsOpen() && !props.settingsCovers
+                settingsFocus() && inputModality() === "keyboard"
                   ? lit()
-                  : settingsFocus() && inputModality() === "keyboard"
-                    ? lit()
-                    : settingsHover() && !settingsOpen()
-                      ? wash()
-                      : undefined,
+                  : settingsHover() && !locked()
+                    ? wash()
+                    : undefined,
               ...tactile("background-color"),
             }}
           />

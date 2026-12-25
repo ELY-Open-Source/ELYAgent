@@ -196,6 +196,11 @@ export function SettingsPane(props: SettingsPaneProps) {
       props.machine!.set(null);
     });
   });
+  // A chosen machine that left is not chosen again when one of its id comes: it may be another login's.
+  effect(() => {
+    const chosen = selectedMachine();
+    if (chosen && !props.machines().some((m) => m.id === chosen)) untracked(() => selectedMachine.set(null));
+  });
   const headerWidth = signal(platform.desktop ? content : 272);
   const gridWidth = signal(platform.desktop ? content - PAD * 2 : 342);
   const bodyShown = createAnimatedValue(1);

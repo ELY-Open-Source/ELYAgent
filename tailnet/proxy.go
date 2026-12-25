@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -174,6 +175,11 @@ func (h *helper) handleOutboundTunnel(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "tailscale offline", http.StatusServiceUnavailable)
 		return
 	}
+	// The app asks for a machine of the login its directory named; another login's may bear the same name.
+	if want, err := url.PathUnescape(r.Header.Get("X-Ely-Login")); err != nil || (want != "" && want != selfLoginName(st)) {
+		http.Error(w, "machine of another login", http.StatusNotFound)
+		return
+	}
 	peer, exists, online := lookupPeer(st, id, h.now())
 	if !exists {
 		http.Error(w, "machine not found", http.StatusNotFound)
@@ -184,7 +190,7 @@ func (h *helper) handleOutboundTunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := net.JoinHostPort(peer.TailscaleIPs[0].String(), strconv.Itoa(h.cfg.Port))
-	url := fmt.Sprintf("ws://%s/api/m/local", target)
+	addr := fmt.Sprintf("ws://%s/api/m/local", target)
 	httpClient := &http.Client{
 		Transport: &http.Transport{
 			DialContext:       h.dial,
@@ -192,7 +198,7 @@ func (h *helper) handleOutboundTunnel(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	dctx, dcancel := context.WithTimeout(r.Context(), dialTimeout)
-	upstream, resp, err := websocket.Dial(dctx, url, &websocket.DialOptions{HTTPClient: httpClient})
+	upstream, resp, err := websocket.Dial(dctx, addr, &websocket.DialOptions{HTTPClient: httpClient})
 	dcancel()
 	if err != nil {
 		code := http.StatusServiceUnavailable

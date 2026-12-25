@@ -233,3 +233,37 @@ test("I65 property: while an agent is checked, or the last list failed, the list
   });
   seen.all();
 }, 60_000);
+
+test("B753: a page opened again while Enable all runs reads the list once more when the read after the changes fails, whether they were done or one was refused; it then shows the switches as they are, or the error when that read fails too, and reads again only a second later", async () => {
+  for (const refused of [false, true]) {
+    for (const fails of [0, 1, 2, 3]) {
+      const app = await open("./Listed.props.fixture.tsx", { ...VIEW, clock: {} });
+      await app.waitFor("id:agent-row-claude");
+      await app.host.send("grow", "more");
+      await app.press("id:agents-refresh");
+      await app.press("id:agent-models-btn-claude");
+      await app.host.send("settle", { i: 0, why: "" });
+      const updates = () => label(app, "calls").split("\n").flatMap((c, i) => (c.startsWith("{") ? [i] : []));
+      await app.press("id:agent-enable-all-claude");
+      await app.host.send("reopen");
+      await app.press("id:agent-models-btn-claude");
+      const on = () => ["more", "base"].map((m) => app.accessibility(`id:agent-model-claude-${m}`)!.checked);
+      expect(on()).toEqual(["false", "false"]);
+      const before = Number(label(app, "lists"));
+      await app.host.send("settle", { i: updates()[0], why: "" });
+      await app.host.send("script", Array(fails).fill("fail"));
+      for (let n = 1; !refused && n < updates().length; n++) await app.host.send("settle", { i: updates()[n], why: "" });
+      if (refused) await app.host.send("settle", { i: updates()[1], why: "no" });
+      const at = [refused, fails];
+      const reads = () => Number(label(app, "lists")) - before;
+      expect([at, reads(), app.count("id:agents-error")]).toEqual([at, Math.min(fails, 1) + 1, fails > 1 ? 1 : 0]);
+      if (fails > 1) await app.clock!.runFor(1000 * (fails - 1));
+      expect([at, reads(), app.count("id:agents-error")]).toEqual([at, fails + 1, 0]);
+      const now = (JSON.parse(label(app, "composer")) as Seen[]).find(([who]) => who === "claude")!;
+      expect([at, on()]).toEqual([at, now[3].map((m) => String(now[2].includes(m)))]);
+      expect([at, now[2].length]).toEqual([at, refused ? 1 : 3]);
+      await app.clock!.runFor(5000);
+      expect([at, reads()]).toEqual([at, fails + 1]);
+    }
+  }
+}, 60_000);

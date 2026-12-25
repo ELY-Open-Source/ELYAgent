@@ -18,6 +18,8 @@ export class FakeCore {
   downUntil = 0;
   /** While true, `sessions.list` waits for `answer`. */
   holdList = false;
+  /** What `sessions.list` answers. */
+  sessions: Session[] = [];
   listed: { link: FakeLink; id: number; params: unknown }[] = [];
   created: { link: FakeLink; id: number; params: unknown }[] = [];
   configs: { link: FakeLink; id: number; params: unknown }[] = [];
@@ -95,9 +97,11 @@ export class FakeLink implements Link {
     const request = JSON.parse(data) as { id: number; method: string; params?: ReadParams };
     if (request.method === "sessions.list") {
       if (this.core.holdList) this.core.listed.push({ link: this, id: request.id, params: request.params });
-      else this.push({ type: "reply", id: request.id, reply: { method: "sessions.list", result: { sessions: [], more: false } } });
+      else this.push({ type: "reply", id: request.id, reply: { method: "sessions.list", result: { sessions: this.core.sessions, more: false } } });
       return;
     }
+    // Tests tell the link's status themselves.
+    if (request.method === "link.get") return;
     if (request.method === "automations.list") {
       this.core.automationLists.push({ link: this, id: request.id });
       if (this.core.automationList) this.push({ type: "reply", id: request.id, reply: { method: "automations.list", result: this.core.automationList } });

@@ -35,9 +35,12 @@ type Waiter = { resolve: (reply: Reply) => void; reject: (error: Error) => void 
 export const VERSION = 4;
 /** Dial errors that mean no Core runs; others (a refused token) keep the waiting state. */
 const NO_CORE = ["ENOENT", "ECONNREFUSED"];
-const BACKOFF = [500, 1000, 2000, 4000, 8000];
+/** The first wait and the longest, for a machine the directory lists as online and for one it lists as offline (A34, A117). */
+const [WAIT, LONGEST, LONGEST_AWAY] = [500, 8_000, 60_000];
 /** The protocol has no ping: after this much silence the client asks for `sessions.list`, and drops the link when that stays unanswered as long. */
 const QUIET = 15_000;
+/** A view at its end that misses more events than this starts again from the newest page. */
+const FAR = 400;
 
 export class Failed extends Error {
   constructor(readonly failure: Failure) {
@@ -106,13 +109,16 @@ export const NO_HEAD: Head = { turn: null, called: false, plan: null, status: nu
 
 const opens = (e: ThreadEvent, turn: number | null) => e.type === "user" || (e.type === "status" && e.status === "running" && e.turn !== undefined && e.turn !== turn);
 
+/** The event names a tool call, as the one that starts it does. */
+const begins = (e: ThreadEvent) => (e.type === "tool" ? e : e.type === "permission" ? e.tool : null)?.title != null;
+
 /** The head left by `events` that follow `head`. */
 export function headAfter(head: Head, events: readonly ThreadEvent[]): Head {
   let { turn, called, plan, status } = head;
   for (const e of events) {
     if (opens(e, turn)) [turn, called, plan] = [(e as { turn?: number }).turn ?? null, false, null];
     if (e.type === "status") status = e.status;
-    if (e.type === "tool") called = true;
+    if (begins(e)) called = true;
     if (e.type === "plan") plan = { first: plan?.first ?? e.seq, last: e.seq, steps: e.steps };
   }
   return { turn, called, plan, status };
@@ -143,6 +149,10 @@ export class ThreadView {
   head: Head = NO_HEAD;
   /** True once the view holds the thread's first event. */
   readonly complete = signal(false);
+  /** Counts the times the view let go of its events to start again from the newest page. */
+  readonly restarts = signal(0);
+  /** What shows the view, each telling whether it stands at the end. */
+  readonly readers = new Set<() => boolean>();
   /** Pushes that arrive before the first read are held, so they cannot become the start of the thread. */
   private held: ThreadEvent[] | null = [];
   constructor(readonly session: string, readonly thread: string) {}
@@ -174,6 +184,16 @@ export class ThreadView {
     return this.add([...events, ...held]);
   }
 
+  /** Starts again from `page`, the newest one, as a view just opened does. */
+  restart(page: ThreadEvent[]): void {
+    batch(() => {
+      [this.list, this.head] = [[], NO_HEAD];
+      this.turn.set(null);
+      this.append(true, page);
+      this.restarts.set(this.restarts() + 1);
+    });
+  }
+
   /** Puts a page read before the first event in front; false when it leaves a gap or does not end right before it. */
   prepend(events: ThreadEvent[]): boolean {
     const first = this.first();
@@ -181,7 +201,7 @@ export class ThreadView {
     const opened = events.some((e) => opens(e, null));
     this.head = {
       turn: opened ? null : this.head.turn,
-      called: !opened && !events.some((e) => e.type === "tool") && this.head.called,
+      called: !opened && !events.some(begins) && this.head.called,
       plan: opened || events.some((e) => e.type === "plan") ? null : this.head.plan,
       status: events.some((e) => e.type === "status") ? null : this.head.status,
     };
@@ -293,6 +313,8 @@ export class Core {
   /** Each thread's page read in flight, by the first event it reads before. */
   private reading = new Map<string, number>();
   private filling = new Map<string, Promise<boolean>>();
+  /** Each thread's fill that has not begun, and the open it is for. */
+  private queued = new Map<string, { opened: number; run: Promise<boolean> }>();
   /** Each thread being filled: settles when its read under way has ended, false when that dropped the link. */
   private landing = new Map<string, { page: Promise<boolean>; settle: (ok: boolean) => void }>();
   /** Sessions confirmed on this connection (id -> latest snapshot); cleared on hello and removed only by delete pushes. */
@@ -303,6 +325,7 @@ export class Core {
   private synced = false;
   private stopped = false;
   private attempt = 0;
+  private away = false;
   private dialGen = 0;
   private wakePause: (() => void) | null = null;
   /** Links dropped, and the waker of each live pump, so a pump ends whether or not its close settles. */
@@ -315,11 +338,11 @@ export class Core {
     private readonly quiet = QUIET,
   ) {}
 
-  /** Connects and reconnects until `close`, waiting 0.5–8 s before each attempt after one that failed or closed before its resync finished. */
+  /** Connects and reconnects until `close`, waiting 0.5–8 s (up to 60 s while `away`) before each attempt after one that failed or closed before its resync finished. */
   async run(): Promise<void> {
     while (!this.stopped) {
       if (this.attempt > 0) {
-        const delay = BACKOFF[Math.min(this.attempt - 1, BACKOFF.length - 1)];
+        const delay = Math.min(WAIT * 2 ** (this.attempt - 1), this.away ? LONGEST_AWAY : LONGEST);
         await new Promise<void>((done) => {
           let settled = false;
           const finish = () => {
@@ -383,8 +406,18 @@ export class Core {
     if (this.link) this.drop(this.link);
   }
 
+  /** Whether the directory lists the machine as offline; one back online is dialled at once, and a link that is up stays. */
+  setAway(away: boolean): void {
+    const back = this.away && !away;
+    this.away = away;
+    if (!back) return;
+    this.attempt = 0;
+    this.wakePause?.();
+  }
+
   close(): void {
     this.stopped = true;
+    this.forget();
     const wake = this.wakePause;
     this.wakePause = null;
     wake?.();
@@ -402,6 +435,13 @@ export class Core {
     return view;
   }
 
+  /** Lets go of the views of sessions this machine no longer has, all once the Core is closed, but the open one's. */
+  private forget(): void {
+    const present = this.present();
+    const gone = (id: string) => this.stopped || this.deleted.has(id) || present?.includes(id) === false;
+    for (const [key, view] of this.threads) if (view.session !== this.current?.session && gone(view.session)) this.threads.delete(key);
+  }
+
   /** Settles once the read under way has ended (at once when none runs), false when it dropped the link; a running thread always has more to read, so catching up may never end. */
   arrived(view: ThreadView): Promise<boolean> {
     const key = `${view.session}/${view.thread}`;
@@ -413,6 +453,7 @@ export class Core {
     const view = this.view(session, thread);
     this.current = view;
     this.opened += 1;
+    this.forget();
     if (this.state() === "open") this.fill(view);
     return view;
   }
@@ -422,6 +463,7 @@ export class Core {
     if (this.current === null) return;
     this.current = null;
     const opened = ++this.opened;
+    this.forget();
     const link = this.link;
     if (link && this.state() === "open") {
       this.call("thread.read", { session: "", thread: "", after: null, before: null, unwatch: true }).catch((e) => {
@@ -444,7 +486,7 @@ export class Core {
   async older(view: ThreadView, ready?: () => Promise<void>): Promise<void> {
     const first = view.first();
     const key = `${view.session}/${view.thread}`;
-    const beside = ready !== undefined && this.current !== null && this.current !== view && this.current.session === view.session;
+    const beside = ready !== undefined && view.thread === "main" && this.current !== null && this.current !== view && this.current.session === view.session;
     if ((this.current !== view && !beside) || this.reading.get(key) === first || view.complete() || first === null || this.state() !== "open") return;
     const opened = this.opened;
     const link = this.link;
@@ -612,6 +654,7 @@ export class Core {
         if (frame.session === null) {
           this.deleted.add(frame.id);
           this.confirmed.delete(frame.id);
+          this.forget();
           if (this.skipped().some((s) => s.id === frame.id)) this.skipped.set(this.skipped().filter((s) => s.id !== frame.id));
           if (this.synced) this.sessions.set([...this.confirmed.values()]);
         } else {
@@ -667,6 +710,7 @@ export class Core {
       return;
     }
     if (this.link === link) this.listed.set(true);
+    this.forget();
     if (this.link === link) void this.listAutomations(link);
     if (this.current && !(await this.fill(this.current))) return;
     if (this.link === link) this.attempt = 0;
@@ -718,20 +762,36 @@ export class Core {
     this.sessions.set([...this.confirmed.values()]);
   }
 
-  /** Reads the thread after its last event until Core sends an empty page, one fill per thread at a time, until a thread is opened or left again; false when it dropped the link. */
+  /** Reads the thread after its last event until Core sends an empty page, one fill per thread at a time and one more waiting, until a thread is opened or left again; a view at its end that is far behind starts again from the newest page. False when it dropped the link. */
   private fill(view: ThreadView): Promise<boolean> {
     const key = `${view.session}/${view.thread}`;
     const opened = this.opened;
     if (!this.landing.has(key)) this.landing.set(key, deferred());
+    const waiting = this.queued.get(key);
+    if (waiting?.opened === opened) return waiting.run;
+    const atEnd = () => !this.reading.has(key) && [...view.readers].every((at) => at());
     const run = (this.filling.get(key) ?? Promise.resolve(true)).then(async () => {
+      if (this.queued.get(key)?.opened === opened) this.queued.delete(key);
+      const from = view.last();
+      /** The newest page was read here once; whether or not the view started again from it, the rest is read on page by page. */
+      let jumped = false;
       for (;;) {
         if (this.opened !== opened) return true;
         const link = this.link;
         try {
           const last = view.last();
-          const page = checked(await this.call("thread.read", { session: view.session, thread: view.thread, after: last }));
+          const ended = view.thread === "main" ? (this.confirmed.get(view.session)?.ended ?? 0) : 0;
+          const far: boolean = !jumped && from !== null && last !== null && Math.max(last, ended) - from > FAR && atEnd();
+          jumped ||= far;
+          const page = checked(await this.call("thread.read", { session: view.session, thread: view.thread, after: far ? null : last }));
+          const jump = far && page.length > 0 && page[0].seq > last! + 1;
           if (this.opened !== opened) return true;
-          if (page.length && ((last !== null && page[0].seq !== last + 1) || !contiguous(page))) throw new Error(`a page after ${last} did not continue the thread`);
+          if (jump && !atEnd()) {
+            this.land(key);
+            continue;
+          }
+          if (page.length && ((!far && last !== null && page[0].seq !== last + 1) || !contiguous(page))) throw new Error(`a page after ${last} did not continue the thread`);
+          if (jump) view.restart(page);
           const continuous = view.page(page);
           this.land(key);
           if (!page.length && continuous) return true;
@@ -752,6 +812,7 @@ export class Core {
       }
     });
     this.filling.set(key, run);
+    this.queued.set(key, { opened, run });
     void run.then((ok) => {
       if (ok && this.filling.get(key) !== run) return;
       this.landing.get(key)?.settle(ok);
@@ -796,12 +857,12 @@ export async function localMachines(): Promise<Machine[]> {
   return (await res.json()) as Machine[];
 }
 
-/** Dials one machine's tunnel on this machine's Core, reading core.json again on every attempt. */
-export function localDial(machineId: string): Dial {
+/** Dials one machine's tunnel on this machine's Core, reading core.json again on every attempt; refused when `login` names a Tailscale login other than the one in use. */
+export function localDial(machineId: string, login: () => string | undefined = () => undefined): Dial {
   return async () => {
     const core = await readCore();
     return connect(`ws://127.0.0.1:${core.port}/api/m/${encodeURIComponent(machineId)}`, {
-      headers: { Authorization: `Bearer ${core.token}` },
+      headers: { Authorization: `Bearer ${core.token}`, "X-Ely-Login": encodeURIComponent(login() ?? "") },
     });
   };
 }

@@ -1,4 +1,4 @@
-#![warn(clippy::disallowed_methods)]
+#![deny(clippy::disallowed_methods)]
 
 pub mod acp;
 pub mod agents;

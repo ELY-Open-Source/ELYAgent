@@ -320,6 +320,7 @@ export function connectMobileMachines(onDrop: (id: string) => void, deps: Mobile
         changed = true;
       }
     }
+    for (const m of list) peers.get(m.id)?.setAway(!m.online);
     if (changed) peersVersion.set(peersVersion() + 1);
   };
 

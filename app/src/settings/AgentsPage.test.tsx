@@ -459,12 +459,62 @@ test("expanding Models auto-loads catalog without a manual click and Enable all 
   await app.waitFor("id:agent-enable-all-claude");
   await app.press("role:switch[Claude Opus 4.6, claude-opus-4-6]");
   await app.waitUntil(() => app.accessibility("id:composer-choices")!.label === "claude,codex:gpt-5.4");
-  const relists = Number(app.accessibility("id:relists")!.label);
+  const reads = Number(app.accessibility("id:local-reads")!.label);
   await app.press("id:agent-enable-all-claude");
   await app.waitUntil(() => !app.shows("id:agent-enable-all-claude"));
-  expect(Number(app.accessibility("id:relists")!.label)).toBe(relists + 1);
+  expect(Number(app.accessibility("id:local-reads")!.label)).toBe(reads + 1);
   expect(app.accessibility("id:composer-choices")!.label).toContain("claude:claude-sonnet-4-6");
 });
+
+test("B753: Enable all enables every model and lists the agents once though the page is opened again, or shows another machine and maybe this one again, midway; one refused stops it there and the agents are listed once too. A page showing this machine by then has the list as it now is, and the other machine's shows nothing of it", async () => {
+  const models = ["role:switch[Claude Opus 4.6, claude-opus-4-6]", "role:switch[Claude Sonnet 4.6, claude-sonnet-4-6]"];
+  for (const leave of ["no", "page", "back", "machine"] as const) {
+    for (const refused of [false, true]) {
+      const app = await open("./AgentsPage.fixture.tsx", VIEW);
+      const label = (id: string) => app.accessibility(`id:${id}`)!.label ?? "";
+      const reads = () => Number(label("local-reads"));
+      const updates = () => label("restricted").split("|").filter((c) => c === "agents.update").length;
+      const switches = () => models.map((m) => app.accessibility(m)?.checked);
+      const show = async (index: number) => {
+        await app.press("id:settings-machine-select");
+        await app.waitFor("id:settings-machine-select:menu");
+        await app.press(`id:settings-machine-select:item:${index}`);
+      };
+      await app.waitFor("id:agent-row-claude");
+      await app.press("id:agent-models-btn-claude");
+      await app.press(models[1]);
+      await app.waitFor("id:agent-enable-all-claude");
+      await app.press(models[0]);
+      await app.waitUntil(() => label("composer-choices") === "claude,codex:gpt-5.4");
+      const [sent, listed] = [updates(), reads()];
+      await app.press("id:hold-update");
+      await app.press("id:agent-enable-all-claude");
+      if (leave === "page") await app.press("id:reopen-page");
+      if (leave === "back" || leave === "machine") {
+        await app.press("id:toggle-mac-online");
+        await show(1);
+        await app.waitFor("text:2.1.120");
+      }
+      if (leave === "back") await show(0);
+      if (leave === "page" || leave === "back") {
+        // The new page's own list comes before the changes are done.
+        await app.waitUntil(() => reads() === listed + 1);
+        await app.press("id:agent-models-btn-claude");
+        await app.waitFor(models[0]);
+        expect(switches()).toEqual(["false", "false"]);
+      }
+      const before = reads();
+      await app.press(refused ? "id:fail-release-update" : "id:release-update");
+      await app.waitUntil(() => reads() === before + 1);
+      const on = String(!refused);
+      if (leave === "machine") expect([app.shows("text:2.1.120"), app.shows("id:agent-row-codex")]).toEqual([true, false]);
+      else await app.waitUntil(() => switches().every((s) => s === on));
+      await app.waitUntil(() => label("composer-choices") === (refused ? "claude,codex:gpt-5.4" : "claude:claude-opus-4-6,claude:claude-sonnet-4-6,codex:gpt-5.4"));
+      expect([app.shows("id:agents-error"), app.shows("id:agent-models-error-claude")]).toEqual([false, refused && leave === "no"]);
+      expect([updates() - sent, reads() - before]).toEqual([refused ? 1 : 2, 1]);
+    }
+  }
+}, 60_000);
 
 test("a catalog a probe from an earlier page brings later shows on this page (A103)", async () => {
   const app = await open("./AgentsPage.fixture.tsx", VIEW);

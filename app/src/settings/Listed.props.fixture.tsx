@@ -18,6 +18,7 @@ function Fixture() {
   let server = [agent("claude", true), agent("mine", false), agent("other", true)];
   let script: string[] = [];
   const lists = signal(0);
+  const opened = signal(0);
   const calls = signal<string[]>([]);
   const held: ((why: string) => void)[] = [];
   const copy = (): AgentInfo[] => JSON.parse(JSON.stringify(server));
@@ -62,6 +63,7 @@ function Fixture() {
     if (what === "version") a.found!.version = { Ok: `${Number((a.found!.version as { Ok: string }).Ok[0]) + 1}.0.0` };
     else Object.assign(a, { decl: { ...a.decl, command: [id, `v${Number(a.decl.command[1].slice(1)) + 1}`] }, enabled: { on: true, models: [], manual: ["base"] } });
   });
+  host.on("reopen", () => opened.set(opened() + 1));
   host.on<string>("grow", (model) => find("claude").enabled.manual.unshift(model));
   const seen = () => JSON.stringify(catalogs.agents().map((a) => [a.decl.id, a.enabled.on, a.enabled.models, a.enabled.manual, own(a)]));
   return (
@@ -70,7 +72,9 @@ function Fixture() {
       <Text testID="answers" accessibilityLabel={JSON.stringify(answers())}>answers</Text>
       <Text testID="lists" accessibilityLabel={String(lists())}>lists</Text>
       <Text testID="composer" accessibilityLabel={seen()}>composer</Text>
-      <AgentsPage machineId={() => "m"} online={() => true} onList={rpc.listAgents} onLogin={rpc.loginAgent} onUpdate={rpc.updateAgent} initialAgents={catalogs.cachedAgents} catalog={catalogs.agentCatalog} pollMs={1000} />
+      <Each of={[opened()]} key={(n) => String(n)}>
+        {() => <AgentsPage machineId={() => "m"} online={() => true} onList={rpc.listAgents} onLogin={rpc.loginAgent} onUpdate={rpc.updateAgent} listed={catalogs.listedAgents} catalog={catalogs.agentCatalog} pollMs={1000} />}
+      </Each>
     </View>
   );
 }

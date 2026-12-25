@@ -100,6 +100,9 @@ function App(props: { prefs: PrefsStore }) {
     followups.pruneMachine(id, []);
     catalogs.drop(id);
     composerState.prunePrefix(`${id}:`);
+    automations.dropMachine(id);
+    rpc.dropMachine(id);
+    if (deleteTarget()?.machine === id) deleteTarget.set(null);
   };
   const desktopConn = desktop ? connectMachines(onDropMachine) : null;
   const desktopLauncher = desktopConn ? useDesktopCoreLauncher(desktopConn.local) : null;
@@ -336,6 +339,7 @@ function App(props: { prefs: PrefsStore }) {
     const current = mainView();
     const sel = mainNav()?.selection;
     if (!current || !sel) return firstRun.shown() ? <Onboarding agents={firstRun.agents} failed={firstRun.failed} onReload={firstRun.reload} dir={() => draft.current().dir} onManage={openAgentsSettings} /> : null;
+    current.restarts();
     return (
       <Flow
         events={current.events}
@@ -350,6 +354,7 @@ function App(props: { prefs: PrefsStore }) {
         more={() => !current.complete()}
         head={() => current.head}
         onTrim={(seq) => coreFor(sel.machine)?.trim(current, seq)}
+        readers={current.readers}
         {...messageActions(sel)}
       />
     );
@@ -359,6 +364,7 @@ function App(props: { prefs: PrefsStore }) {
     const current = view();
     const sel = selected();
     if (!current || !sel || sel.thread === "main") return null;
+    current.restarts();
     return (
       <Flow
         events={current.events}
@@ -370,6 +376,7 @@ function App(props: { prefs: PrefsStore }) {
         more={() => !current.complete()}
         head={() => current.head}
         onTrim={(seq) => coreFor(sel.machine)?.trim(current, seq)}
+        readers={current.readers}
       />
     );
   };
@@ -612,7 +619,7 @@ function App(props: { prefs: PrefsStore }) {
       onList={rpc.listAgents}
       onLogin={rpc.loginAgent}
       onUpdate={rpc.updateAgent}
-      initialAgents={catalogs.cachedAgents}
+      listed={catalogs.listedAgents}
       catalog={catalogs.agentCatalog}
     />
   );
@@ -678,7 +685,6 @@ function App(props: { prefs: PrefsStore }) {
       onSettings={toggleSettings}
       settingsOpen={settings.wanted}
       settingsRef={settingsButton}
-      settingsCovers
       deferFocus={settings.deferFocus}
       chromeOpacity={settings.treeOpacity}
       notice={notice}

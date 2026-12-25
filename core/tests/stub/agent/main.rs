@@ -132,9 +132,6 @@ struct Script {
     /// While this file exists, fail each prompt with an internal error whose data is the file's text, as an agent at its usage limit does.
     #[arg(long)]
     limit_file: Option<PathBuf>,
-    /// Seconds to sleep before answering `session/set_config_option` (for mid-config stop tests).
-    #[arg(long, default_value_t = 0)]
-    slow_config: u64,
     /// Directory for deterministic `set_config` gating: if `hold-<val>` exists, writes `entered-<val>` and waits for `release-<val>`.
     #[arg(long)]
     config_gate: Option<PathBuf>,
@@ -153,9 +150,6 @@ struct Script {
     /// File holding the `--levels-only` list, for levels too long for a command line.
     #[arg(long)]
     levels_file: Option<PathBuf>,
-    /// Initial `thought_level` reported by `session/new` and `session/load` instead of the model's default.
-    #[arg(long)]
-    init_level: Option<String>,
     /// With `--tasks`, read PRD.md tasks, consult built-in Swarm roles (when `--ask` is set), write a task file, and create one git commit per ticked item.
     #[arg(long)]
     commit: bool,
@@ -361,8 +355,7 @@ async fn main() -> Result<(), Error> {
     let (set_kept, cfg_kept) = (kept_modes.clone(), kept_modes.clone());
     let ask_on_config = script.ask_on_config;
     let (new_mode_option, load_mode_option, cfg_mode_option) = (script.mode_option.is_some(), script.mode_option.is_some(), script.mode_option.clone());
-    let (slow_config, config_gate, new_init_level, load_init_level) =
-        (script.slow_config, script.config_gate.clone(), script.init_level.clone(), script.init_level.clone());
+    let config_gate = script.config_gate.clone();
     let ended = Agent
         .v1()
         .name("ely-stub")
@@ -420,9 +413,7 @@ async fn main() -> Result<(), Error> {
                 let mut resp = NewSessionResponse::new(id.clone());
                 if !new_models.is_empty() || new_levels_only.is_some() {
                     let first = if new_levels_only.is_some() { String::new() } else { first_model_id(&new_models) };
-                    let lvl = new_init_level.clone().unwrap_or_else(|| {
-                        new_levels_only.as_deref().map(|s| levels_only_spec(s).0).unwrap_or_else(|| model_levels(&new_models, &first).0)
-                    });
+                    let lvl = new_levels_only.as_deref().map(|s| levels_only_spec(s).0).unwrap_or_else(|| model_levels(&new_models, &first).0);
                     new_state.configs.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), (first.clone(), lvl.clone()));
                     if let Err(e) = save_cfg(new_load.as_ref(), &id, &first, &lvl) {
                         return responder.respond_with_error(e);
@@ -498,9 +489,7 @@ async fn main() -> Result<(), Error> {
                 let mut resp = LoadSessionResponse::new();
                 if !load_models.is_empty() || load_levels_only.is_some() {
                     let first = if load_levels_only.is_some() { String::new() } else { first_model_id(&load_models) };
-                    let lvl = load_init_level.clone().unwrap_or_else(|| {
-                        load_levels_only.as_deref().map(|s| levels_only_spec(s).0).unwrap_or_else(|| model_levels(&load_models, &first).0)
-                    });
+                    let lvl = load_levels_only.as_deref().map(|s| levels_only_spec(s).0).unwrap_or_else(|| model_levels(&load_models, &first).0);
                     let persisted = match load_cfg(dir, &id) {
                         Ok(p) => p,
                         Err(e) => return responder.respond_with_error(e),
@@ -579,9 +568,6 @@ async fn main() -> Result<(), Error> {
                         while !release.exists() && start.elapsed() < Duration::from_secs(30) {
                             tokio::time::sleep(Duration::from_millis(20)).await;
                         }
-                    }
-                    if slow_config > 0 {
-                        tokio::time::sleep(Duration::from_secs(slow_config)).await;
                     }
                     let forked = cfg_state.forks.lock().unwrap_or_else(|e| e.into_inner()).contains(&sid);
                     let (opts, cur_m, cur_l) = {

@@ -8,7 +8,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
-use axum::http::header;
+use axum::http::{HeaderValue, header};
 use futures_util::{SinkExt, StreamExt};
 use reqwest::StatusCode;
 use tokio::net::TcpStream;
@@ -25,6 +25,8 @@ use crate::protocol::{LOCAL, Machine};
 
 /// Maximum WebSocket message and frame size relayed through Core (matches NSH's 8 MiB limit).
 pub const MAX_WS_BYTES: usize = 8 << 20;
+/// The Tailscale login, percent-encoded, whose machine a tunnel is asked for.
+pub(crate) const LOGIN_HEADER: &str = "x-ely-login";
 /// Maximum HTTP response body for `GET /api/machines`.
 const MAX_DIR_BYTES: usize = 4 << 20;
 /// Bytes, slots included, of client frames the relay holds beyond its 64-frame queue; past this it stops reading the client.
@@ -62,7 +64,8 @@ impl std::error::Error for RemoteError {}
 /// Remote machine directory and tunnel dialer; Cloudflare (T38) and Tailscale (T39) plug into Core through this trait.
 pub trait Remote: Send + Sync {
     fn machines(&self) -> BoxFuture<'_, Result<Vec<Machine>, RemoteError>>;
-    fn tunnel<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Upstream, RemoteError>>;
+    /// `login` is the caller's `X-Ely-Login`, an email address passed on to this machine's own Tailscale helper only, which refuses a machine of another login.
+    fn tunnel<'a>(&'a self, id: &'a str, login: Option<&'a HeaderValue>) -> BoxFuture<'a, Result<Upstream, RemoteError>>;
 }
 
 /// Validates a machine ID path segment: ASCII letters, digits, `-`, `_`, `.` (never `.`, `..`, empty, or over 128 bytes).
@@ -118,9 +121,12 @@ pub fn tunnel_url(base: &str, id: &str) -> Result<String, RemoteError> {
 /// Hub-shaped HTTP + WebSocket remote backend (`GET /api/machines`, `WS /api/m/<id>`).
 pub struct HttpRemote {
     base: String,
-    token: Option<String>,
+    /// The `Authorization` each request carries.
+    bearer: Option<HeaderValue>,
     self_id: Option<String>,
     http: reqwest::Client,
+    /// The backend is this machine's own Tailscale helper, not a hub.
+    helper: bool,
 }
 
 impl HttpRemote {
@@ -133,26 +139,23 @@ impl HttpRemote {
         Self::build(base, token, None, true)
     }
 
-    fn build(base: &str, token: Option<String>, self_id: Option<String>, no_proxy: bool) -> Result<Self, RemoteError> {
+    fn build(base: &str, token: Option<String>, self_id: Option<String>, helper: bool) -> Result<Self, RemoteError> {
         let base = normalize_base(base)?;
         if let Some(id) = &self_id
             && !valid_machine_id(id)
         {
             return Err(RemoteError::InvalidId(id.clone()));
         }
+        let bearer = token.map(|t| format!("Bearer {t}").parse()).transpose().map_err(|e| RemoteError::Upstream(format!("invalid bearer token header: {e}")))?;
         let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(REQUEST_TIMEOUT)
             .timeout(REQUEST_TIMEOUT);
-        if no_proxy {
+        if helper {
             builder = builder.no_proxy();
         }
         let http = builder.build().map_err(|e| RemoteError::Upstream(format!("build http client: {e}")))?;
-        Ok(Self { base, token, self_id, http })
-    }
-
-    fn bearer(&self) -> Option<String> {
-        self.token.as_ref().map(|t| format!("Bearer {t}"))
+        Ok(Self { base, bearer, self_id, http, helper })
     }
 }
 
@@ -161,7 +164,7 @@ impl Remote for HttpRemote {
         Box::pin(async move {
             let url = format!("{}/api/machines", self.base);
             let mut req = self.http.get(&url);
-            if let Some(auth) = self.bearer() {
+            if let Some(auth) = &self.bearer {
                 req = req.header(header::AUTHORIZATION, auth);
             }
             let mut res = req.send().await.map_err(|e| RemoteError::Upstream(format!("GET {url}: {e}")))?;
@@ -185,16 +188,18 @@ impl Remote for HttpRemote {
         })
     }
 
-    fn tunnel<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Upstream, RemoteError>> {
+    fn tunnel<'a>(&'a self, id: &'a str, login: Option<&'a HeaderValue>) -> BoxFuture<'a, Result<Upstream, RemoteError>> {
         Box::pin(async move {
             if id == LOCAL || self.self_id.as_deref() == Some(id) {
                 return Err(RemoteError::NotFound(id.to_owned()));
             }
             let url = tunnel_url(&self.base, id)?;
             let mut req = url.as_str().into_client_request().map_err(|e| RemoteError::Upstream(format!("build ws request: {e}")))?;
-            if let Some(auth) = self.bearer() {
-                let value = auth.parse().map_err(|e| RemoteError::Upstream(format!("invalid bearer token header: {e}")))?;
-                req.headers_mut().insert(header::AUTHORIZATION, value);
+            if let Some(auth) = &self.bearer {
+                req.headers_mut().insert(header::AUTHORIZATION, auth.clone());
+            }
+            if let Some(login) = login.filter(|_| self.helper) {
+                req.headers_mut().insert(LOGIN_HEADER, login.clone());
             }
             let mut config = WebSocketConfig::default();
             config.max_message_size = Some(MAX_WS_BYTES);
@@ -445,19 +450,19 @@ mod tests {
     #[test]
     fn sanitize_peers_filters_local_self_invalid_and_duplicates() {
         let peers = vec![
-            Machine { id: "local".into(), name: "Spoof".into(), online: true },
-            Machine { id: "self-id".into(), name: "Self".into(), online: true },
-            Machine { id: "../bad".into(), name: "Bad".into(), online: true },
-            Machine { id: "mac".into(), name: "Mac".into(), online: true },
-            Machine { id: "mac".into(), name: "Mac Dup".into(), online: false },
-            Machine { id: "linux".into(), name: "Omarchy".into(), online: false },
+            Machine { id: "local".into(), name: "Spoof".into(), online: true, login: None },
+            Machine { id: "self-id".into(), name: "Self".into(), online: true, login: None },
+            Machine { id: "../bad".into(), name: "Bad".into(), online: true, login: None },
+            Machine { id: "mac".into(), name: "Mac".into(), online: true, login: None },
+            Machine { id: "mac".into(), name: "Mac Dup".into(), online: false, login: None },
+            Machine { id: "linux".into(), name: "Omarchy".into(), online: false, login: None },
         ];
         let clean = sanitize_peers(peers, Some("self-id"));
         assert_eq!(
             clean,
             vec![
-                Machine { id: "mac".into(), name: "Mac".into(), online: true },
-                Machine { id: "linux".into(), name: "Omarchy".into(), online: false },
+                Machine { id: "mac".into(), name: "Mac".into(), online: true, login: None },
+                Machine { id: "linux".into(), name: "Omarchy".into(), online: false, login: None },
             ]
         );
     }

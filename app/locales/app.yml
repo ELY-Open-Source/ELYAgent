@@ -338,6 +338,12 @@ composer.attach.failed:
 composer.attach.no_image:
   en: "Selected agent does not support images"
   zh-CN: "当前 agent 不支持图片"
+composer.attach.count:
+  en: "Up to %{n} images per message"
+  zh-CN: "每条消息最多 %{n} 张图片"
+composer.attach.outside:
+  en: "%{name} is not an image or in the session folder"
+  zh-CN: "%{name} 不是图片，也不在会话文件夹中"
 composer.mention:
   en: "Files"
   zh-CN: "文件"
@@ -743,3 +749,48 @@ machine.open.update:
 sidebar.resize:
   en: "Resize sidebar"
   zh-CN: "调整侧栏宽度"
+sidebar.running:
+  en: "Running"
+  zh-CN: "运行中"
+sidebar.more:
+  en: "%{n} more"
+  zh-CN: "还有 %{n} 个"
+sidebar.needs_count.other:
+  en: "%{n} need attention"
+  zh-CN: "%{n} 个需要处理"
+sidebar.needs_count.one:
+  en: "%{n} needs attention"
+  zh-CN: "%{n} 个需要处理"
+command.sidebar:
+  en: "Toggle sidebar"
+  zh-CN: "切换侧栏"
+command.next_session:
+  en: "Next session"
+  zh-CN: "下一个会话"
+command.previous_session:
+  en: "Previous session"
+  zh-CN: "上一个会话"
+palette.recent:
+  en: "Recent"
+  zh-CN: "最近"
+palette.sessions:
+  en: "Sessions"
+  zh-CN: "会话"
+palette.commands:
+  en: "Commands"
+  zh-CN: "命令"
+core.start.held:
+  en: "Local service not responding"
+  zh-CN: "本地服务无响应"
+core.start.retry:
+  en: "Retry"
+  zh-CN: "重试"
+session.export:
+  en: "Export session"
+  zh-CN: "导出会话"
+session.export.done:
+  en: "Exported"
+  zh-CN: "已导出"
+session.export.failed:
+  en: "Export failed"
+  zh-CN: "导出失败"

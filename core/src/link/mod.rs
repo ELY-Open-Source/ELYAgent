@@ -29,7 +29,7 @@ use tokio::time::{sleep, timeout};
 use tracing::{error, info, warn};
 
 use crate::protocol::{DeployState, DeployStep, ErrorKind, Failure, Link, LinkChoice, LinkVia};
-use crate::remote::{HttpRemote, MAX_WS_BYTES, normalize_base, valid_machine_id};
+use crate::remote::{HttpRemote, MAX_WS_BYTES, Remote, RemoteError, normalize_base, valid_machine_id};
 use crate::server::{self, Core};
 use crate::{home, lock, text};
 
@@ -478,21 +478,15 @@ impl LinkManager {
             false
         };
         let online = st.online && !st.expired && !lock(&rt.login).is_empty();
+        let forget = login_changed || (st.expired && !rt.expired.load(Ordering::Relaxed));
         rt.expired.store(st.expired, Ordering::Relaxed);
         rt.online.store(online, Ordering::Relaxed);
         if online {
             if s.ts_remote_port != Some(port) || login_changed {
-                let base = format!("http://127.0.0.1:{port}");
-                match HttpRemote::new_local(&base, Some(token.to_owned())) {
-                    Ok(remote) => {
-                        s.ts_remote_port = Some(port);
-                        core.set_remote(Some(Arc::new(remote)));
-                    }
-                    Err(e) => error!(error = %e, "cannot build Tailscale HttpRemote"),
-                }
+                install(core, &mut s, port, HttpRemote::new_local(&format!("http://127.0.0.1:{port}"), Some(token.to_owned())), !login_changed);
             }
-        } else if s.ts_remote_port.take().is_some() {
-            core.set_remote(None);
+        } else if s.ts_remote_port.take().is_some() || forget {
+            core.swap_remote(None, !forget);
         }
     }
 
@@ -503,7 +497,7 @@ impl LinkManager {
         }
         rt.online.store(false, Ordering::Relaxed);
         if s.ts_remote_port.take().is_some() {
-            core.set_remote(None);
+            core.swap_remote(None, true);
         }
     }
 
@@ -513,7 +507,7 @@ impl LinkManager {
         *lock(&rt.helper_token) = None;
         rt.helper_port.store(0, Ordering::Release);
         if Arc::ptr_eq(&s.online, &rt.online) && s.ts_remote_port.take().is_some() {
-            core.set_remote(None);
+            core.swap_remote(None, true);
         }
     }
 
@@ -604,7 +598,10 @@ impl LinkManager {
         if let Some(prev_ts) = s.ts.take() {
             *lock(&prev_ts.helper_token) = None;
             prev_ts.helper_port.store(0, Ordering::Release);
+            // The machines known stay while the login does.
+            *lock(&rt.login) = lock(&prev_ts.login).clone();
         }
+        let mut keep = !lock(&rt.login).is_empty();
         s.ts_remote_port = None;
         s.saved = Some(SavedLink::Tailscale);
         s.unusable = None;
@@ -620,24 +617,15 @@ impl LinkManager {
                 && !st.expired
                 && !st.login.is_empty()
             {
+                keep = *lock(&rt.login) == st.login;
                 *lock(&rt.login) = st.login;
                 rt.online.store(true, Ordering::Relaxed);
-                let base = format!("http://127.0.0.1:{}", h.port);
-                match HttpRemote::new_local(&base, Some(h.token.clone())) {
-                    Ok(remote) => {
-                        s.ts_remote_port = Some(h.port);
-                        core.set_remote(Some(Arc::new(remote)));
-                    }
-                    Err(e) => {
-                        error!(error = %e, "cannot build Tailscale HttpRemote");
-                        core.set_remote(None);
-                    }
-                }
+                install(core, &mut s, h.port, HttpRemote::new_local(&format!("http://127.0.0.1:{}", h.port), Some(h.token.clone())), keep);
             } else {
-                core.set_remote(None);
+                core.swap_remote(None, keep);
             }
         } else {
-            core.set_remote(None);
+            core.swap_remote(None, keep);
         }
         let sup = tailscale::Supervisor {
             core: core.clone(),
@@ -651,6 +639,13 @@ impl LinkManager {
         let handle = tokio::spawn(tailscale::run_tailnet(sup));
         (s.stop.replace(stop_tx), s.task.replace(handle))
     }
+}
+
+/// Has Core reach the helper at `port` through `remote`, or nothing when that could not be built; the machines known stay only with `keep`.
+fn install(core: &Core, s: &mut LinkState, port: u16, remote: Result<HttpRemote, RemoteError>, keep: bool) {
+    let remote = remote.inspect_err(|e| error!(error = %e, "cannot build Tailscale HttpRemote")).ok();
+    s.ts_remote_port = remote.is_some().then_some(port);
+    core.swap_remote(remote.map(|r| Arc::new(r) as Arc<dyn Remote>), keep);
 }
 
 fn abort_task(stop: Option<watch::Sender<bool>>, task: Option<JoinHandle<()>>) {

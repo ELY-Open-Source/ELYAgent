@@ -99,6 +99,8 @@ export function createAutomations(deps: AutomationsDeps) {
   return {
     open,
     show,
+    /** Closes a new automation being written for a machine that left. */
+    dropMachine: (machine: string) => void (creating() === machine && creating.set(null)),
     header,
     page,
     /** How many automations the machines hold. */

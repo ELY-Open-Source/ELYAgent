@@ -281,7 +281,6 @@ function Fixture() {
             settings.show();
           }}
           settingsOpen={settings.wanted}
-          settingsCovers
           chromeOpacity={settings.treeOpacity}
           notice={() => <Text testID="leave-count">{`leaves:${leaves()} sends:${sends()}`}</Text>}
         />

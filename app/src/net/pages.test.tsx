@@ -1,7 +1,7 @@
 import { effect } from "nsh";
 import { expect, test } from "nsh/test";
 import { Core } from "./core";
-import { FakeCore, SESSION, until } from "./core.fake";
+import { FakeCore, SESSION, session, until } from "./core.fake";
 
 test("pages cut short by Core's byte cap are read on until an empty page", async () => {
   const fake = new FakeCore();
@@ -44,6 +44,7 @@ for (const [answer, frame] of [
 ] as const) for (const again of [false, true]) {
   test(`${answer} for a thread read before it was left${again ? " and opened again" : ""} keeps the connection`, async () => {
     const fake = new FakeCore();
+    fake.sessions = [session(SESSION, "t")];
     fake.append(3);
     const core = new Core(fake.dial, async () => {});
     core.run();

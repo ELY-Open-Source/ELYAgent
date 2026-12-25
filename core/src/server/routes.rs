@@ -20,7 +20,7 @@ use super::{Core, lock};
 use crate::link::EventCoalescer;
 use crate::ask::{AskReply, AskRequest, AutomationReply, AutomationRequest, SkillReply, SkillRequest, TasksReply, TasksRequest, WaitRequest};
 use crate::protocol::LOCAL;
-use crate::remote::{MAX_WS_BYTES, RemoteError, relay, sanitize_peers, valid_machine_id};
+use crate::remote::{LOGIN_HEADER, MAX_WS_BYTES, RemoteError, relay, sanitize_peers, valid_machine_id};
 
 /// Serves until the listener fails.
 pub async fn serve(listener: TcpListener, core: Arc<Core>) -> std::io::Result<()> {
@@ -83,33 +83,26 @@ async fn machines(State(core): State<Arc<Core>>, ConnectInfo(peer): ConnectInfo<
         (slot.epoch, slot.dir_seq, slot.backend.clone())
     };
     if let Some(remote) = backend {
-        match remote.machines().await {
-            Ok(peers) => {
-                let clean = sanitize_peers(peers, None);
-                let mut slot = lock(&core.remote);
-                if slot.epoch == epoch {
-                    if seq >= slot.known_seq {
-                        slot.known_seq = seq;
-                        slot.known = clean.clone();
-                    }
-                    list.extend(slot.known.iter().cloned());
-                }
-            }
+        let read = remote.machines().await;
+        let mut slot = lock(&core.remote);
+        let lands = slot.epoch == epoch && seq >= slot.known_seq;
+        if lands {
+            slot.known_seq = seq;
+        }
+        match read {
+            Ok(peers) if lands => slot.known = sanitize_peers(peers, None),
+            Ok(_) => {}
             Err(e) => {
                 warn!(%peer, error = %e, "remote machine directory failed");
-                let mut slot = lock(&core.remote);
-                if slot.epoch == epoch {
-                    if seq >= slot.known_seq {
-                        slot.known_seq = seq;
-                        for m in &mut slot.known {
-                            m.online = false;
-                        }
+                if lands {
+                    for m in &mut slot.known {
+                        m.online = false;
                     }
-                    list.extend(slot.known.iter().cloned());
                 }
             }
         }
     }
+    list.extend(lock(&core.remote).known.iter().cloned());
     Json(list).into_response()
 }
 
@@ -139,7 +132,7 @@ async fn tunnel(
         warn!(%peer, machine = %id, "tunnel refused: unknown machine");
         return StatusCode::NOT_FOUND.into_response();
     };
-    let upstream = match remote.tunnel(&id).await {
+    let upstream = match remote.tunnel(&id, headers.get(LOGIN_HEADER)).await {
         Ok(stream) => stream,
         Err(RemoteError::NotFound(m)) => {
             warn!(%peer, machine = %id, detail = %m, "remote tunnel not found");
@@ -333,13 +326,16 @@ mod tests {
         let served = tokio::spawn(serve(listener, core));
         client.write_all(b"GET /api/machines HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await.unwrap();
         assert!(client.read(&mut [0; 1024]).await.unwrap() > 0);
-        let caller = client.local_addr().unwrap();
-        // Asks the system by number, which any number allows; a number that is no socket of `caller`'s is passed over.
-        let called = |fd: &i32| unsafe {
-            let mut peer: libc::sockaddr_in = std::mem::zeroed();
-            let mut len = size_of_val(&peer) as libc::socklen_t;
-            libc::getpeername(*fd, (&raw mut peer).cast(), &mut len) == 0 && i32::from(peer.sin_family) == libc::AF_INET && u16::from_be(peer.sin_port) == caller.port()
+        let (caller, server) = (client.local_addr().unwrap(), client.peer_addr().unwrap());
+        type Name = unsafe extern "C" fn(libc::c_int, *mut libc::sockaddr, *mut libc::socklen_t) -> libc::c_int;
+        // Asks the system by number, which any number allows; a number that is no socket is passed over.
+        let port = |fd: i32, name: Name| unsafe {
+            let mut at: libc::sockaddr_in = std::mem::zeroed();
+            let mut len = size_of_val(&at) as libc::socklen_t;
+            (name(fd, (&raw mut at).cast(), &mut len) == 0 && i32::from(at.sin_family) == libc::AF_INET).then(|| u16::from_be(at.sin_port))
         };
+        // Both ends: the system may give a caller of another server the same port.
+        let called = |fd: &i32| port(*fd, libc::getpeername) == Some(caller.port()) && port(*fd, libc::getsockname) == Some(server.port());
         let sends_at_once = |fd: i32| unsafe {
             let mut on: libc::c_int = 0;
             let mut len = size_of_val(&on) as libc::socklen_t;
@@ -350,6 +346,6 @@ mod tests {
         let accepted: Vec<bool> = (0..most).filter(called).map(sends_at_once).collect();
         served.abort();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(accepted, [true], "each socket whose other end is the caller, and whether it sends at once");
+        assert_eq!(accepted, [true], "each socket between the caller and this server on its side, and whether it sends at once");
     }
 }

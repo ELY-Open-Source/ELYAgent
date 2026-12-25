@@ -44,8 +44,8 @@ export type AgentsPageProps = {
   /** Applies a change and lists the agents after it, unless `relist` is false: more changes follow. */
   onUpdate: (machineId: string, change: AgentChange, relist?: boolean) => Promise<Agents | void>;
   onLogin: (machineId: string, agentId: string, method: string) => Promise<Agents>;
-  /** Optional already-cached agents for instant first paint before background refresh returns. */
-  initialAgents?: (machineId: string) => readonly AgentInfo[];
+  /** The app's own list of the machine's agents, null while unknown: it shows before the page's own read returns, and again whenever anyone reads it anew. */
+  listed?: (machineId: string) => readonly AgentInfo[] | null;
   /** An agent's model catalog as the machine's shared store holds it, ahead of the page's own: a probe an earlier page began still shows. */
   catalog?: (machineId: string | null, agentId: string) => Catalog | null;
   /** Override poll interval for self-check and retry updates (tests use a short interval). */
@@ -355,6 +355,8 @@ export function AgentsPage(props: AgentsPageProps) {
   const customBusy = signal(false);
 
   let loadSeq = 0;
+  /** The `loadSeq` of the page's list read on its way. */
+  let reading: number | null = null;
   let listSeq = 0;
   let machineGen = 0;
   let customMoves = 0;
@@ -480,7 +482,7 @@ export function AgentsPage(props: AgentsPageProps) {
   };
 
   const fetchAgents = async (machine: string, showLoading: boolean, refresh = false) => {
-    const seq = ++loadSeq;
+    const seq = (reading = ++loadSeq);
     const gen = machineGen;
     clearPoll();
     if (showLoading) {
@@ -499,9 +501,15 @@ export function AgentsPage(props: AgentsPageProps) {
       pageError.set(classifyAgentError(e));
       schedulePoll(machine, seq, gen, true);
     } finally {
+      if (reading === seq) reading = null;
       if (seq === loadSeq && gen === machineGen) loading.set(false);
     }
   };
+
+  const shared = computed(() => {
+    const machine = props.machineId();
+    return machine ? (props.listed?.(machine) ?? null) : null;
+  });
 
   effect(() => {
     const machine = props.machineId();
@@ -539,14 +547,26 @@ export function AgentsPage(props: AgentsPageProps) {
     }
 
     if (machineChanged || cameOnline) {
-      const cached = untracked(() => props.initialAgents?.(machine) ?? []);
-      if (cached.length > 0) {
+      const cached = untracked(shared);
+      if (cached) {
         setAgentsList([...cached]);
         void fetchAgents(machine, false, true);
       } else {
         void fetchAgents(machine, true, true);
       }
     }
+  });
+
+  /** Follows the shared list; when a read that is not the page's own lost it, reads it once more. */
+  let had = false;
+  effect(() => {
+    const list = shared();
+    untracked(() => {
+      const [machine, lost] = [props.machineId(), had && !list];
+      had = list !== null;
+      if (list) setAgentsList([...list]);
+      else if (lost && machine && props.online(machine) && reading !== loadSeq) void fetchAgents(machine, false);
+    });
   });
 
   cleanup(() => {
@@ -665,6 +685,7 @@ export function AgentsPage(props: AgentsPageProps) {
     catalogErrors.set(nextErr);
   };
 
+  /** Sends every change even once the page is left, so the composer's list ends up whole; only this page's own state stops there, and a page that shows the machine by then follows `listed`. */
   const enableAllModels = async (machine: string, agentId: string, modelIds: string[]) => {
     if (modelIds.length === 0) return;
     const gen = machineGen;
@@ -672,18 +693,22 @@ export function AgentsPage(props: AgentsPageProps) {
     pageError.set(null);
     await withAgentBusy(agentId, gen, async () => {
       let lastUpdated: Agents | void = undefined;
+      let refused = false;
       for (const model of modelIds) {
-        if (gen !== machineGen || props.machineId() !== machine) return;
         try {
           lastUpdated = await props.onUpdate(machine, { op: "model", agent: agentId, model, on: true }, model === modelIds[modelIds.length - 1]);
         } catch (e) {
           console.error(`settings.agents: enable_all(${model}) failed for ${machine}/${agentId}: ${e}`);
           showUpdateError(machine, gen, agentId, startSig, e);
           lastUpdated = undefined;
+          refused = true;
           break;
         }
       }
-      if (gen !== machineGen || props.machineId() !== machine) return;
+      if (gen !== machineGen || props.machineId() !== machine) {
+        if (refused) await props.onList(machine).catch((e) => console.error(`settings.agents: agents.list failed for ${machine}: ${e}`));
+        return;
+      }
       if (lastUpdated) applyUpdated(machine, gen, lastUpdated);
       else await fetchAgents(machine, false);
     });

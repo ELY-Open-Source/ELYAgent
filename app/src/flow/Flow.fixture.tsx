@@ -17,7 +17,7 @@ const BLOCKS: ThreadEvent[] = [
   at({ type: "tool", id: "t1", title: "Read auth.rs", kind: "read", status: "in_progress", input: { path: "src/auth.rs" } }),
   at({ type: "tool", id: "t1", status: "completed", output: "fn refresh() {}" }),
   at({ type: "consult", role: "reviewer", ms: 75_000 }),
-  at({ type: "tool", id: "t2", kind: "execute", status: "failed", content: [{ type: "content", content: { type: "text", text: "exit 1" } }] }),
+  at({ type: "tool", id: "t2", title: "", kind: "execute", status: "failed", content: [{ type: "content", content: { type: "text", text: "exit 1" } }] }),
   at({ type: "error", message: "no progress in 3 turns", kind: "no_progress" }),
   at({ type: "status", status: "stuck" }),
 ];
@@ -71,7 +71,7 @@ const SPLIT: ThreadEvent[] = [
   { type: "user", text: "Build it" },
   { type: "tool", id: "c1", title: "cargo build", kind: "execute", status: "in_progress", input: { command: "cargo build" } },
   { type: "text", text: "Compiling." },
-  { type: "tool", id: "c1", status: "completed", output: "built" },
+  { type: "tool", id: "c1", title: "Build", status: "completed", output: "built" },
   { type: "text", text: "Built." },
 ].map((e, i) => ({ ...e, seq: i + 1, at: i * 1_000 }) as ThreadEvent);
 

@@ -203,11 +203,8 @@ test("Settings opened over the search takes Escape until it closes: a text field
 });
 
 type Layer = "settings" | "panel" | "search";
-/** Every order the three layers can open in, oldest first. */
+/** Every order the three layers can open in, oldest first: Settings locks the sidebar, so the search opens only before it. */
 const ORDERS: Layer[][] = [
-  ["settings", "panel", "search"],
-  ["settings", "search", "panel"],
-  ["panel", "settings", "search"],
   ["panel", "search", "settings"],
   ["search", "settings", "panel"],
   ["search", "panel", "settings"],
@@ -250,13 +247,12 @@ async function escapes(app: App, layer: Layer | null, order: Layer[]) {
 test("out of a text field Escape closes the newest of Settings, the docked panel and the search, whatever order they opened in", async () => {
   for (const order of ORDERS) {
     const app = await layered(order);
-    await app.press("id:session:local:dup");
     await escapes(app, order[2], order);
   }
 });
 
 test("from the search field Escape closes the newest layer, and the search under a Settings opened after it", async () => {
-  const closes: Layer[] = ["search", "panel", "search", "search", "panel", "search"];
+  const closes: Layer[] = ["search", "panel", "search"];
   for (const [i, order] of ORDERS.entries()) {
     const app = await layered(order);
     await app.type("id:search-input", "d");
@@ -265,7 +261,7 @@ test("from the search field Escape closes the newest layer, and the search under
 });
 
 test("from another text field Escape closes the newest layer above Settings; with none, it leaves the field and the next Escape closes Settings", async () => {
-  const closes: (Layer | null)[] = ["search", "panel", "search", null, "panel", null];
+  const closes: (Layer | null)[] = [null, "panel", null];
   for (const [i, order] of ORDERS.entries()) {
     const app = await layered(order);
     await app.type("id:note", "n");
@@ -275,14 +271,14 @@ test("from another text field Escape closes the newest layer above Settings; wit
 });
 
 test("Settings closed in between leaves the others in the order they opened in", async () => {
-  const first = await layered(["panel", "settings", "search"]);
+  const first = await layered(["search", "settings", "panel"]);
   await first.press("id:open-settings");
   await first.waitFor("text:settings:false");
   await first.keyboard.press("escape");
-  await first.waitUntil(() => !first.shows("id:search-input"));
-  expect(first.shows("id:dock-panel")).toBe(true);
-  await first.keyboard.press("escape");
   await first.waitUntil(() => !first.shows("id:dock-panel"));
+  expect(first.shows("id:search-input")).toBe(true);
+  await first.keyboard.press("escape");
+  await first.waitUntil(() => !first.shows("id:search-input"));
 
   const second = await layered(["search", "panel", "settings"]);
   await second.press("id:open-settings");
@@ -292,6 +288,23 @@ test("Settings closed in between leaves the others in the order they opened in",
   expect(second.shows("id:search-input")).toBe(true);
   await second.keyboard.press("escape");
   await second.waitUntil(() => !second.shows("id:search-input"));
+});
+
+test("an open Settings locks the sidebar: the search does not open, no row or folder answers and the list takes no command, until it closes", async () => {
+  const app = await open("./SessionTree.fixture.tsx", { ...SIZE, storage: { scenario: "single" } });
+  await app.waitFor("id:session:local:swarm");
+  await app.press("id:open-settings");
+  await app.waitFor("text:settings:true");
+  for (const id of ["id:search", "id:new-session", "id:session:local:dup", `id:${PLAY}:toggle`]) await app.press(id).catch(() => undefined);
+  await app.host.send("ctl-search");
+  await app.wait(400);
+  expect([app.shows("id:search-input"), app.shows("text:new:0:none"), app.shows("text:none")]).toEqual([false, true, true]);
+
+  await app.press("id:open-settings");
+  await app.waitFor("text:settings:false");
+  expect(app.accessibility(`id:${PLAY}:toggle`)!.expanded).toBe(true);
+  await app.press("id:search");
+  await app.waitFor("id:search-input");
 });
 
 test("a folder's ＋ shows on hover or keyboard focus and starts a session in that folder", async () => {

@@ -292,7 +292,7 @@ pub(super) fn untracked(dir: &Path) -> Result<Vec<OsString>, FilesError> {
                 Ok(None) => {
                     warn!(dir = %dir.display(), secs = UNTRACKED.as_secs(), "git ls-files did not finish; ended");
                     let ended = child.kill().and_then(|()| child.wait());
-                    break ended.and_then(|_| Err(io::Error::other(format!("did not finish in {} s; a .gitignore that is a FIFO or device holds it", UNTRACKED.as_secs()))));
+                    break ended.and_then(|_| Err(io::Error::other(format!("did not finish in {} s; may be a large folder, a busy machine, or a .gitignore that is a FIFO or device", UNTRACKED.as_secs()))));
                 }
                 Err(e) => break Err(e),
             }

@@ -76,11 +76,12 @@ enum Holds {
     IgnoreFifo,
 }
 
+/// Fills one folder of `root` for each of `folders`, in the order the system lists them, which is the walk's and on ext4 not that of their names.
 fn make(root: &Path, folders: &[Holds]) -> Vec<PathBuf> {
     let mut dirs = vec![root.to_owned()];
-    for (n, holds) in folders.iter().enumerate() {
-        let dir = root.join(format!("d{n:02}"));
-        std::fs::create_dir(&dir).unwrap();
+    (0..folders.len()).for_each(|n| std::fs::create_dir(root.join(format!("d{n:02}"))).unwrap());
+    let listed: Vec<PathBuf> = std::fs::read_dir(root).unwrap().map(|e| e.unwrap().path()).collect();
+    for (dir, holds) in listed.into_iter().zip(folders) {
         dirs.push(dir.clone());
         let ignore = dir.join(".gitignore");
         match holds {

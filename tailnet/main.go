@@ -56,6 +56,8 @@ type machine struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
 	Online bool   `json:"online"`
+	// The login the machine belongs to: names repeat across logins.
+	Login string `json:"login,omitempty"`
 }
 
 type statusReply struct {
@@ -402,6 +404,7 @@ func elyPeers(st *ipnstate.Status, now time.Time) (map[string]*ipnstate.PeerStat
 	return byID, nil
 }
 
+// filterPeers lists them all, an offline one with Online false: the app greys out those it has connected to and leaves out the rest.
 func filterPeers(st *ipnstate.Status, now time.Time) ([]machine, error) {
 	peers, err := elyPeers(st, now)
 	if err != nil {
@@ -409,14 +412,11 @@ func filterPeers(st *ipnstate.Status, now time.Time) ([]machine, error) {
 	}
 	list := []machine{}
 	for id, peer := range peers {
-		if !peer.Online {
-			continue
-		}
 		name := strings.TrimPrefix(id, "ely-")
 		if name == "" {
 			name = id
 		}
-		list = append(list, machine{ID: id, Name: name, Online: true})
+		list = append(list, machine{ID: id, Name: name, Online: peer.Online, Login: selfLoginName(st)})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
 	return list, nil

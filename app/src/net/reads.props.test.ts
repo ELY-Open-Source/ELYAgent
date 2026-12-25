@@ -125,11 +125,11 @@ test("I52 (B001, B046, B224, B225, B228, B229, B588): when a page of a thread or
     met.saw("an older page landed after the watch moved", moved && view.first() === 6 && older === 1 && kind === "before");
     met.saw("an older page asked for twice", kind === "before" && again && older === 1);
     // Whatever happened, the thread opened again reads to its end and its start.
-    core.watch(SESSION, "main");
-    await until(() => core.state() === "open" && view.last() === fake.events.length);
-    for (let i = 0; i < 8 && !view.complete(); i++) await core.older(view);
-    expect([what, view.events().map((e) => e.seq)]).toEqual([what, fake.events.map((e) => e.seq)]);
-    expect([what, view.complete()]).toEqual([what, true]);
+    const opened = core.watch(SESSION, "main");
+    await until(() => core.state() === "open" && opened.last() === fake.events.length);
+    for (let i = 0; i < 8 && !opened.complete(); i++) await core.older(opened);
+    expect([what, opened.events().map((e) => e.seq)]).toEqual([what, fake.events.map((e) => e.seq)]);
+    expect([what, opened.complete()]).toEqual([what, true]);
     core.close();
   }
   // 12 answers, each after none, one or two of the 4 steps.

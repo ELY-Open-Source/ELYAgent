@@ -35,7 +35,7 @@
 
 ## 前端的约定
 
-- 组件只从 `ui/kit.ts` 引，至多 20 个；尺寸取 `ui/tokens.ts`，动效取 `ui/motion.ts`（只有淡入、≤ 8 px 位移与 0.98–1 缩放，A54），触感控件取 `settings/controls.tsx`。返回键用 `session/BackKey.tsx`，拖动调宽用 `chrome/Grip.tsx`。
+- 组件只从 `ui/kit.ts` 引，至多 20 个；尺寸取 `ui/tokens.ts`，动效取 `ui/motion.ts`（淡入、≤ 8 px 位移与 0.98–1 缩放，三处例外见 A54），触感控件取 `settings/controls.tsx`。返回键用 `session/BackKey.tsx`，拖动调宽用 `chrome/Grip.tsx`。
 - 每个画面至多一个强调色实心键（A104）。等宽字体只给代码、路径与快捷键。字重只有 400、500、700，等宽只有 400（A102）。不加副标题与解释文字。
 - 桌面与手机同改；手机没有悬停（A106），宽 320 也要放得下。
 - `ThreadView` 的事件数组原地增长，不能把它的引用当快照。对话流只留视口以上约 200 行，往上滚再读回（A111）。运行中的线程一直有新事件，不要等它「补齐」，用 `Core.arrived`。

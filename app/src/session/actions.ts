@@ -127,6 +127,8 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
   const skillsMark = (machineId: string, by: number) => skillsFlying.set(new Map(skillsFlying()).set(machineId, (skillsFlying().get(machineId) ?? 0) + by));
   /** Why the last switch of a skill name on a machine failed, by `machine\nagent\nname`; its next switch clears it. */
   const skillsFailed = signal<ReadonlyMap<string, string>>(new Map());
+  /** How often each machine left, so a switch sent before says nothing of another machine of that id. */
+  const skillsLeft = new Map<string, number>();
   const skillsFail = (key: string, why: string | null) => {
     const next = new Map(skillsFailed());
     if (why === null) next.delete(key);
@@ -186,18 +188,24 @@ export function createMachineRpc(coreFor: (machineId: string | null | undefined)
     listAllSkills: (machineId: string, agent: string) => everySkill(machineId, agent, null),
     switchSkill: async (machineId: string, change: SkillSwitch) => {
       const key = `${machineId}\n${change.agent}\n${change.name}`;
+      const left = skillsLeft.get(machineId);
       skillsMark(machineId, 1);
       skillsFail(key, null);
       try {
         await requireCore(machineId).call("skills.update", change);
       } catch (e) {
-        skillsFail(key, failureText(e));
+        if (skillsLeft.get(machineId) === left) skillsFail(key, failureText(e));
         throw e;
       } finally {
         skillsMark(machineId, -1);
       }
     },
     skillsSwitching: (machineId: string) => (skillsFlying().get(machineId) ?? 0) > 0,
+    /** Forgets why switches failed on a machine that left. */
+    dropMachine: (machineId: string) => {
+      skillsLeft.set(machineId, (skillsLeft.get(machineId) ?? 0) + 1);
+      skillsFailed.set(new Map([...skillsFailed()].filter(([key]) => !key.startsWith(`${machineId}\n`))));
+    },
     skillsFailure: (machineId: string, agent: string, name: string) => skillsFailed().get(`${machineId}\n${agent}\n${name}`) ?? null,
     listAgents: (machineId: string, catalogId?: string, refresh = false) =>
       catalogId ? catalogs.fetchAgentCatalog(machineId, catalogId, refresh) : catalogs.fetchAgents(machineId, refresh),

@@ -210,23 +210,43 @@ impl Core {
     }
 
     #[cfg(test)]
+    pub(crate) fn know(&self, machines: Vec<Machine>) {
+        lock(&self.remote).known = machines;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn known(&self) -> Vec<Machine> {
+        lock(&self.remote).known.clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn has_remote(&self) -> bool {
         lock(&self.remote).backend.is_some()
     }
 
-    /// Installs or clears the remote backend used to list and tunnel to other machines; active remote tunnels close immediately.
+    /// Installs or clears the remote backend used to list and tunnel to other machines, and forgets the machines known; active remote tunnels close immediately.
     pub fn set_remote(&self, backend: Option<Arc<dyn Remote>>) {
+        self.swap_remote(backend, false);
+    }
+
+    /// As `set_remote`; with `keep` the machines known stay listed, offline until the directory is read again.
+    pub(crate) fn swap_remote(&self, backend: Option<Arc<dyn Remote>>, keep: bool) {
         let mut slot = lock(&self.remote);
         slot.epoch += 1;
         slot.dir_seq = 0;
         slot.known_seq = 0;
         slot.backend = backend;
-        slot.known.clear();
+        if !keep {
+            slot.known.clear();
+        }
+        for m in &mut slot.known {
+            m.online = false;
+        }
         self.remote_epoch.send_replace(slot.epoch);
     }
 
     fn machine(&self) -> Machine {
-        Machine { id: LOCAL.to_owned(), name: self.name.clone(), online: true }
+        Machine { id: LOCAL.to_owned(), name: self.name.clone(), online: true, login: None }
     }
 
     fn authorized(&self, headers: &HeaderMap) -> bool {

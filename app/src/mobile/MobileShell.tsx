@@ -573,7 +573,7 @@ export function MobileShell(props: MobileShellProps) {
         />
       ) : null}
 
-      {/* Settings Level 1: Settings directory (5 pages) over Sessions list. */}
+      {/* Settings Level 1: Settings directory over Sessions list. */}
       {props.settings.navMounted() ? (
         <View
           testID="mobile-settings-dir"

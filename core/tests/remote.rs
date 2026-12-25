@@ -212,9 +212,9 @@ async fn core_proxies_remote_machine_directory_and_protocol_tunnels() {
         token: HUB_TOKEN.to_owned(),
         fail_dir: false,
         peers: vec![
-            Machine { id: "self-a".into(), name: "SelfA".into(), online: true },
-            Machine { id: "mac-b".into(), name: "MacB".into(), online: true },
-            Machine { id: "linux-c".into(), name: "LinuxC".into(), online: false },
+            Machine { id: "self-a".into(), name: "SelfA".into(), online: true, login: None },
+            Machine { id: "mac-b".into(), name: "MacB".into(), online: true, login: None },
+            Machine { id: "linux-c".into(), name: "LinuxC".into(), online: false, login: None },
         ],
         targets,
     }));

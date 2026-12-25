@@ -18,8 +18,11 @@ const level = (app: App, seqs: readonly number[]) => {
   return heights.length > 2 && heights.every((h) => h !== undefined && Math.abs(h - heights[0]!) < 0.5);
 };
 
-test("I52 I59 property: a thread of any rows opens at its end reading nothing; coming to its start reads one page, once Core is back when it was away, also after scrolling down again; and the text shown as the page lands, wherever it was scrolled to meanwhile, stays where it is", async () => {
-  const seen = tally("opened while Core is there", "opened while Core is away", "rows of one height", "scrolled down before Core is back", "scrolled while the page is on its way", "the page joins the text shown", "the page joins a row above the text shown", "the page brings rows of its own");
+type Met = "opened while Core is there" | "opened while Core is away" | "rows of one height" | "scrolled down before Core is back" | "scrolled while the page is on its way" | "the page joins the text shown" | "the page joins a row above the text shown" | "the page brings rows of its own";
+
+/** Of 16 seeded threads, reads those opened while Core is `gone`, or the others, to their first older page; tells how many those were. */
+async function coming(gone: boolean, seen: ReturnType<typeof tally<Met>>): Promise<number> {
+  let cases = 0;
   await forAll(16, async (rng, log) => {
     const page = rng.int(40, 70);
     const events: ThreadEvent[] = [];
@@ -34,6 +37,8 @@ test("I52 I59 property: a thread of any rows opens at its end reading nothing; c
       }
     }
     const away = rng.bool();
+    if (away !== gone) return;
+    cases++;
     log.push(`${events.length} events by ${page}${same ? " of one height" : ""}${away ? " away" : ""}`);
     const app = await open("./Paging.props.fixture.tsx", VIEW);
     await app.host.send("open", { events, page, online: !away, status: "waiting" });
@@ -79,9 +84,21 @@ test("I52 I59 property: a thread of any rows opens at its end reading nothing; c
     seen.saw("scrolled while the page is on its way", moved);
     const kept = app.count(`id:block:text:${first}`) + app.count(`id:block:user:${first}`) > 0;
     seen.saw("the page joins the text shown", markInHead && !kept);
-    seen.saw("the page joins a row above the text shown", !markInHead && !kept);
+    seen.saw("the page joins a row above the text shown", !away && !markInHead && !kept);
     seen.saw("the page brings rows of its own", kept);
   });
+  return cases;
+}
+
+test("I52 I59 property: a thread of any rows opens at its end reading nothing; coming to its start reads one page, and the text shown as the page lands, wherever it was scrolled to meanwhile, stays where it is", async () => {
+  const seen = tally<Met>("opened while Core is there", "rows of one height", "scrolled while the page is on its way", "the page joins the text shown", "the page joins a row above the text shown", "the page brings rows of its own");
+  expect(await coming(false, seen)).toBe(7);
+  seen.all();
+}, 120_000);
+
+test("I52 I59 property: a thread opened while Core is away, any rows, reads nothing at its start until Core is back and then one page, also after scrolling down again; and the text shown as the page lands, wherever it was scrolled to meanwhile, stays where it is", async () => {
+  const seen = tally<Met>("opened while Core is away", "rows of one height", "scrolled down before Core is back", "scrolled while the page is on its way", "the page joins the text shown", "the page brings rows of its own");
+  expect(await coming(true, seen)).toBe(9);
   seen.all();
 }, 120_000);
 
@@ -176,3 +193,68 @@ test("I59 property: whenever turns start and end and however late Core answers, 
   });
   seen.all();
 }, 60_000);
+
+test("I59 (B759): a page with nothing to show, updates of a call begun above it or a stuck session's one error, has the pages above read until a row shows, then on while the rows are too short to scroll, or until the thread starts, once Core is back when it was away", async () => {
+  for (const [name, rest, status] of [
+    ["updates", (seq: number) => ({ seq, at: 0, type: "tool", id: "a", terminal: "x\n" }), "waiting"],
+    ["a stuck session's error", (seq: number) => (seq === 250 ? { seq, at: 0, type: "error", message: "agent exited" } : { seq, at: 0, type: "usage", tokens: seq }), "stuck"],
+    ["nothing in the whole thread", (seq: number) => ({ seq, at: 0, type: "usage", tokens: seq }), "waiting"],
+  ] as const) for (const online of [true, false]) {
+    const what = `${name}, ${online ? "online" : "away"}`;
+    const shows = name !== "nothing in the whole thread";
+    const app = await open("./Paging.props.fixture.tsx", VIEW);
+    const events = Array.from({ length: 250 }, (_, i) => {
+      if (shows && i === 109) return { seq: 110, at: 0, type: "user", text: "go", turn: 1 };
+      return shows && i === 110 ? { seq: 111, at: 0, type: "tool", id: "a", title: "Build", kind: "execute", status: "in_progress" } : rest(i + 1);
+    });
+    await app.host.send("open", { events, page: 50, online, status });
+    if (!online) {
+      await app.wait(200);
+      expect([what, label(app, "older")]).toEqual([what, "0"]);
+      await app.host.send("online", true);
+    }
+    const pages = shows ? 2 : 4;
+    for (let page = 1; page <= pages; page++) {
+      await app.waitUntil(() => label(app, "older") === String(page));
+      expect([what, app.count("id:tool:a")]).toEqual([what, 0]);
+      await app.host.send("land");
+      await app.waitUntil(() => label(app, "first") === String(201 - 50 * page));
+    }
+    if (shows) {
+      await app.waitUntil(() => inView(app, "id:tool:a"));
+      // The rows leave room in the window, so the page above them is asked for as in any thread that short.
+      await app.waitUntil(() => label(app, "older") === "3");
+    }
+    else {
+      await app.wait(200);
+      expect([what, label(app, "older"), label(app, "first")]).toEqual([what, "4", "1"]);
+    }
+  }
+}, 120_000);
+
+test("I59 (B759): when the first row to show is pushed while the page above is on its way, the pages above are read on after it lands, as the rows are too short to scroll", async () => {
+  const app = await open("./Paging.props.fixture.tsx", VIEW);
+  const events = Array.from({ length: 250 }, (_, i) => ({ seq: i + 1, at: 0, type: "tool", id: "a", terminal: "x\n" }));
+  await app.host.send("open", { events, page: 50, online: true, status: "waiting" });
+  await app.waitUntil(() => label(app, "older") === "1");
+  await app.host.send("append", [{ seq: 251, at: 0, type: "user", text: "pushed" }]);
+  await app.waitUntil(() => inView(app, "text:pushed"));
+  await app.wait(100);
+  expect(label(app, "older")).toBe("1");
+  await app.host.send("land");
+  await app.waitUntil(() => label(app, "first") === "151");
+  await app.waitUntil(() => label(app, "older") === "2");
+});
+
+test("I59 (B759): a flow with no row to show, taken off the screen while a page above is on its way, asks for no other once it lands", async () => {
+  const app = await open("./Paging.props.fixture.tsx", VIEW);
+  const events = Array.from({ length: 250 }, (_, i) => ({ seq: i + 1, at: 0, type: "tool", id: "a", terminal: "x\n" }));
+  await app.host.send("open", { events, page: 50, online: true, status: "waiting" });
+  await app.waitUntil(() => label(app, "older") === "1");
+  await app.host.send("leave");
+  await app.waitUntil(() => app.count("id:flow") === 0);
+  await app.host.send("land");
+  await app.waitUntil(() => label(app, "first") === "151");
+  await app.wait(200);
+  expect(label(app, "older")).toBe("1");
+});

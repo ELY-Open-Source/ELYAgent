@@ -29,6 +29,10 @@ pub struct Machine {
     pub id: String,
     pub name: String,
     pub online: bool,
+    /// The Tailscale login the machine belongs to, as names repeat across logins; absent on the others and from an older helper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub login: Option<String>,
 }
 
 /// A frontend request: `{"id":1,"method":"session.send","params":{...}}`; `id` comes back on its reply.

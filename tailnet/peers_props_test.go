@@ -12,7 +12,7 @@ import (
 	"tailscale.com/types/views"
 )
 
-// TestI50AnOnlineNodeOfANameIsTheOneReached (B688): where several nodes share a name, an online node of this login is the one reached and the machine list names it once; a node of another login, tagged, shared in, expired or without an address is not reached.
+// TestI50AnOnlineNodeOfANameIsTheOneReached (B688): where several nodes share a name, an online node of this login is the one reached and the machine list names each name once, with this login, online only while one of its nodes is (B751); a node of another login, tagged, shared in, expired or without an address is not reached.
 func TestI50AnOnlineNodeOfANameIsTheOneReached(t *testing.T) {
 	now := time.Now()
 	past := now.Add(-time.Minute)
@@ -51,13 +51,13 @@ func TestI50AnOnlineNodeOfANameIsTheOneReached(t *testing.T) {
 			}
 			st.Peer[makeKey(0)] = peer
 		}
-		var up []string
+		var want []machine
 		for _, name := range names {
 			nodes := usable[name]
 			isUp := func(p *ipnstate.PeerStatus) bool { return p.Online }
 			anyUp := slices.ContainsFunc(nodes, isUp)
-			if anyUp {
-				up = append(up, name)
+			if len(nodes) > 0 {
+				want = append(want, machine{ID: name, Name: name[len("ely-"):], Online: anyUp, Login: "alice@example.com"})
 			}
 			// The nodes come in another order each time.
 			for range 4 {
@@ -77,12 +77,8 @@ func TestI50AnOnlineNodeOfANameIsTheOneReached(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var ids []string
-		for _, m := range list {
-			ids = append(ids, m.ID)
-		}
-		if !slices.Equal(ids, up) {
-			t.Fatalf("seed %d: listed %v, want %v", seed, ids, up)
+		if !slices.Equal(list, want) {
+			t.Fatalf("seed %d: listed %v, want %v", seed, list, want)
 		}
 	}
 	t.Logf("online beside an offline twin %d, offline only %d, barred nodes %d", twins, offline, barred)

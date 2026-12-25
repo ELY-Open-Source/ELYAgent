@@ -119,6 +119,14 @@ pub(crate) struct RunningHelper {
 }
 
 impl RunningHelper {
+    /** A helper as if just started, with the port and token given; the process behind it is this test program listing its tests. */
+    #[cfg(test)]
+    pub(crate) fn fake(port: u16, token: &str) -> Self {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.arg("--list").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+        Self { child: crate::start::spawn_async(&mut cmd).unwrap(), stdin: None, port, token: token.to_owned() }
+    }
+
     pub(crate) async fn shutdown(mut self) {
         drop(self.stdin.take());
         match timeout(Duration::from_secs(2), self.child.wait()).await {

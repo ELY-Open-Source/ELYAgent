@@ -27,6 +27,9 @@ function Fixture() {
   host.on<boolean>("online", (on) => online.set(Boolean(on)));
   host.on<Status>("status", (s) => status.set(s));
   host.on<ThreadEvent[]>("append", (more) => events.set([...events(), ...more]));
+  /** Host `leave` takes the flow off the screen; the thread stays to be read. */
+  const left = signal(false);
+  host.on("leave", () => left.set(true));
   host.on("land", () => land?.());
   host.on<{ i: number; missing: boolean }>("changes", ({ i, missing }) => {
     told.set([...told(), `${diffs()[i].split(":")[0]}:${missing ? "missing" : "read"}:${status()}`]);
@@ -53,7 +56,7 @@ function Fixture() {
       <Text testID="diffs" accessibilityLabel={diffs().join(",")}>diffs</Text>
       <Text testID="told" accessibilityLabel={told().join(",")}>told</Text>
       <Text testID="online" accessibilityLabel={String(online())}>online</Text>
-      {thread() ? <Flow events={events} status={status} onOpen={() => {}} online={online} onContinue={() => {}} onOlder={onOlder} more={() => events()[0].seq > 1} turnDiff={turnDiff} /> : null}
+      {thread() && !left() ? <Flow events={events} status={status} onOpen={() => {}} online={online} onContinue={() => {}} onOlder={onOlder} more={() => events()[0].seq > 1} turnDiff={turnDiff} /> : null}
     </View>
   );
 }

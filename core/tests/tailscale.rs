@@ -191,7 +191,7 @@ async fn tailscale_helper_supervision_same_login_gate_expiry_and_cli() {
         .await
         .unwrap();
     assert_eq!(machines.len(), 2);
-    assert_eq!(machines[1], Machine { id: "ely-macbook".into(), name: "macbook".into(), online: true });
+    assert_eq!(machines[1], Machine { id: "ely-macbook".into(), name: "macbook".into(), online: true, login: None });
 
     // Outbound tunnel /api/m/ely-macbook relays frames through the helper.
     let mut peer_ws = connect_ws(&format!("ws://127.0.0.1:{port}/api/m/ely-macbook"), &[("authorization", "Bearer local_tok")]).await.unwrap();

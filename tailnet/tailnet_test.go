@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -170,7 +171,7 @@ func TestFilterPeersAndExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("filterPeers: %v", err)
 	}
-	if len(list) != 1 || list[0] != (machine{ID: "ely-macbook", Name: "macbook", Online: true}) {
+	if !slices.Equal(list, []machine{{ID: "ely-macbook", Name: "macbook", Online: true, Login: "alice@example.com"}, {ID: "ely-offline", Name: "offline", Login: "alice@example.com"}}) {
 		t.Fatalf("unexpected filtered machines: %+v", list)
 	}
 
@@ -391,7 +392,7 @@ func TestLoopbackAPIAndLoginFlow(t *testing.T) {
 	var machines []machine
 	_ = json.NewDecoder(res.Body).Decode(&machines)
 	res.Body.Close()
-	if len(machines) != 1 || machines[0].ID != "ely-macbook" {
+	if !slices.Equal(machines, []machine{{ID: "ely-macbook", Name: "macbook", Online: true, Login: "alice@example.com"}, {ID: "ely-offline", Name: "offline", Login: "alice@example.com"}}) {
 		t.Fatalf("unexpected machines: %+v", machines)
 	}
 
@@ -525,8 +526,15 @@ func TestIncomingAndOutboundWSRelay(t *testing.T) {
 	defer loopSrv.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(loopSrv.URL, "http") + "/api/m/ely-macbook"
+	// T221: asked for as another login's machine, the one of the same name is not reached.
+	for _, login := range []string{"bob%40example.com", "%zz"} {
+		_, resp, err := websocket.Dial(context.Background(), wsURL, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + tok}, "X-Ely-Login": {login}}})
+		if err == nil || resp == nil || resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("expected 404 for login %s, got err=%v resp=%v", login, err, resp)
+		}
+	}
 	conn, _, err := websocket.Dial(context.Background(), wsURL, &websocket.DialOptions{
-		HTTPHeader: http.Header{"Authorization": {"Bearer " + tok}},
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + tok}, "X-Ely-Login": {"alice%40example.com"}},
 	})
 	if err != nil {
 		t.Fatalf("outbound dial failed: %v", err)

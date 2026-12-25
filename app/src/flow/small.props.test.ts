@@ -11,6 +11,7 @@ const LENGTH = 5;
 function thread(code: number): ThreadEvent[] {
   const out: ThreadEvent[] = [];
   let turn = 0;
+  let called = false;
   for (let n = code; n > 0; n = Math.floor((n - 1) / SYMBOLS.length)) {
     const kind = SYMBOLS[(n - 1) % SYMBOLS.length];
     const seq = out.length + 1;
@@ -19,22 +20,23 @@ function thread(code: number): ThreadEvent[] {
       retry: () => ({ type: "status", status: "running", turn: ++turn }),
       text: () => ({ type: "text", text: "a" }),
       thought: () => ({ type: "thought", text: "t" }),
-      "tool-open": () => ({ type: "tool", id: "x", kind: "edit", status: "pending" }),
-      "tool-done": () => ({ type: "tool", id: "x", kind: "edit", status: "completed" }),
+      "tool-open": () => ({ type: "tool", id: "x", ...(called ? {} : { title: "Edit" }), kind: "edit", status: "pending" }),
+      "tool-done": () => ({ type: "tool", id: "x", status: "completed" }),
       plan: () => ({ type: "plan", steps: [{ content: `p${seq}`, status: "pending" }] }),
       running: () => ({ type: "status", status: "running", ...(turn ? { turn } : {}) }),
     }[kind]();
+    called = kind === "tool-open" || (called && kind !== "user" && kind !== "retry");
     out.push({ seq, at: seq, ...e } as ThreadEvent);
   }
   return out;
 }
 
-/** The changes row under each tool call, by the seq of the call's latest event. */
+/** The changes row under each tool call, by the seq of the call's first event. */
 function changesOf(list: readonly Row[]): [number, string][] {
   const out: [number, string][] = [];
   let tools: number[] = [];
   for (const r of list) {
-    if (r.type === "tool") tools.push(r.last);
+    if (r.type === "tool") tools.push(r.first);
     else if (r.type === "changes") out.push(...tools.map((t): [number, string] => [t, r.key]));
     else if (r.type === "user" || r.type === "retry") tools = [];
   }
@@ -58,7 +60,10 @@ test("I59 exhaustive: in every thread of up to 5 events, however it is split in 
       cache.update(all.slice(0, cut));
       expect(cache.update(all)).toEqual(list);
       const head = headAfter(NO_HEAD, all.slice(0, cut));
-      expect(changesOf(rows(blocks(all.slice(cut), head), [], head))).toEqual(changes.filter(([last]) => last > cut));
+      const split = shown.find((r) => r.type === "tool" && r.first <= cut && r.last > cut) as { last: number } | undefined;
+      // What a page holds of a call it cuts in two may show by itself.
+      const own = changesOf(rows(blocks(all.slice(cut), head), [], head)).filter(([first]) => !split || first > split.last || changes.some(([f]) => f === first));
+      expect(own).toEqual(changes.filter(([first]) => first > cut));
     }
     shown.forEach((_, k) => {
       const seq = trimAt(list, shown, k);

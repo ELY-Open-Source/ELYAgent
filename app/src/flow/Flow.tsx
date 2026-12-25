@@ -32,6 +32,8 @@ export type FlowProps = {
   head?: () => Head;
   /** Drops the events before this seq, which `onOlder` reads back; absent where every event stays. */
   onTrim?: (seq: number) => void;
+  /** Where the flow tells whether it stands at the thread's end, while it shows. */
+  readers?: Set<() => boolean>;
   /** Reads a numbered turn's file changes as a unified diff; absent where turns have no changes card. */
   turnDiff?: (turn: number) => Promise<string>;
   /** Puts a user message's text in the composer; absent on Worker threads. */
@@ -67,6 +69,8 @@ const BLOCK_GAP = platform.desktop ? space(4) : space(5);
 const KEEP = 200;
 const SPARE = 100;
 const ROOM = 600;
+/** A list scrolled up less than this still follows its end. */
+const FOLLOW = space(10);
 /** Space between a block's own parts. */
 const PART_GAP = platform.desktop ? space(2) : space(3);
 const ROW_HEIGHT = platform.desktop ? rows.text : space(8);
@@ -758,6 +762,11 @@ export function Flow(props: FlowProps) {
     const cell = cells.find((c) => c.key() === key);
     return (await cell?.ref?.measure())?.bounds.size.height ?? null;
   };
+  /** The list stands within the reach it follows its end from, as of its last scroll; so does one still opening there. */
+  let following = true;
+  const atEnd = () => !laid || following;
+  props.readers?.add(atEnd);
+  cleanup(() => props.readers?.delete(atEnd));
   /** An older page's text joined into the first row, which has a new key and grew at its top, so scroll back to what was shown: `offset` into that row's old text, `h0` high, or into the first of `rows`, those from the viewport's start on; when a call begun on that page took it in, the next one left starts the viewport. */
   const keep = async (head: Joined, rows: readonly string[], offset: number, h0: number | null) => {
     const at = span(head)[0];
@@ -781,10 +790,13 @@ export function Flow(props: FlowProps) {
     if (h1 === null) return console.warn(`flow: no cell for joined row ${items()[k].key}; position not kept`);
     list?.scrollToIndex({ index: k, viewOffset: -(offset + h1 - h0), animated: false });
   };
-  /** Reads a page when the list approaches its start, or when the content is too short to scroll, then more while the viewport stays in reach of the top; asked again when rows are laid out and on reconnecting. */
+  /** Events are held and none shows a row, as when all belong to a call begun above them, so there is nothing to lay out or scroll. */
+  const bare = () => items().length === 0 && props.events().length > 0;
+  /** Reads a page when nothing shows, when the list approaches its start, or when the content is too short to scroll, then more while the viewport stays in reach of the top; asked again when rows are laid out and on reconnecting. */
   const pull = async (approached = false) => {
+    const opened = laid;
     if (approached && !laid) console.info("flow: the list passed its start while opening at its end; not read");
-    if (!laid || !props.online() || reading) {
+    if (gone || (!laid && !bare()) || !props.online() || reading) {
       missed ||= approached && laid && !props.online();
       if (missed) console.info("flow: reached the start while Core is away; read once it is back");
       return;
@@ -794,9 +806,9 @@ export function Flow(props: FlowProps) {
       const asked = approached || missed;
       const start = props.events()[0]?.seq;
       missed = false;
-      for (let read = asked; props.online() && props.more(); read = false) {
-        const why = read ? (approached ? "the list approached its start" : "the start was reached while away") : await (asked || props.events()[0]?.seq !== start ? near() : short());
-        if (!why) return;
+      for (let read = asked; !gone && props.online() && props.more(); read = false) {
+        const why = read ? (approached ? "the list approached its start" : "the start was reached while away") : bare() ? "no event held shows a row" : !opened ? null : await (asked || props.events()[0]?.seq !== start ? near() : short());
+        if (!why || gone) return;
         console.info(`flow: reading an older page: ${why}`);
         const first = props.events()[0]?.seq;
         let at: Awaited<ReturnType<ListRef["measureScrollPosition"]>> | undefined;
@@ -805,18 +817,19 @@ export function Flow(props: FlowProps) {
         let h0: number | null = null;
         // Measured once the page arrives, so a scroll made while it was on the way is what stays in place.
         await props.onOlder(async () => {
+          if (gone) return;
           at = await list?.measureScrollPosition();
           const first = items()[0];
           head = first?.type === "text" || first?.type === "thought" ? first : undefined;
           rows = at ? items().slice(at.index).map((b) => b.key) : [];
           h0 = head && rows[0] === head.key ? await height(head.key) : null;
         });
-        if (props.events()[0]?.seq === first) return;
+        if (gone || props.events()[0]?.seq === first) return;
         if (at && head && rows.length > 0) await keep(head, rows, at.offset, h0);
       }
     } finally {
       reading = false;
-      if (missed && laid && props.online() && !gone) void pull();
+      if ((missed || !opened) && laid && props.online() && !gone) void pull();
       void tidy();
     }
   };
@@ -848,6 +861,9 @@ export function Flow(props: FlowProps) {
     all();
     void untracked(tidy);
   });
+  effect(() => {
+    if (bare() && props.more() && props.online()) void untracked(() => pull());
+  });
   let was = props.online();
   effect(() => {
     const now = props.online();
@@ -867,8 +883,11 @@ export function Flow(props: FlowProps) {
       initialScrollAtEnd
       alignment="bottom"
       // Not `animated`: rows that keep coming outrun the animation, and the list then stops following its end.
-      maintainVisibleContentPosition={{ autoscrollToBottomThreshold: space(10) }}
-      onScroll={() => void tidy()}
+      maintainVisibleContentPosition={{ autoscrollToBottomThreshold: FOLLOW }}
+      onScroll={(e) => {
+        following = e.offset.y + e.size.height >= e.contentSize.height - FOLLOW;
+        void tidy();
+      }}
       onLoadMoreAtStart={() => {
         console.info("flow: the list approached its start");
         void pull(true);

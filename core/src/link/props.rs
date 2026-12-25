@@ -552,3 +552,294 @@ async fn i48_only_the_link_in_use_changes_what_is_installed() {
     assert_eq!(seen.len(), 13, "{seen:#?}");
     assert!(seen.values().all(|n| *n > 50), "{seen:#?}");
 }
+
+/// What the fake helper and hub answer, and what reached them.
+#[derive(Default)]
+struct FarSide {
+    /// The directory they list; `None` fails the read.
+    list: Option<Vec<crate::protocol::Machine>>,
+    /// Holds the next directory read: told once it has arrived, then answered with what it is sent.
+    hold: Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<String>)>,
+    /// The bearer token and login of each tunnel dialled.
+    dialled: Vec<String>,
+}
+
+/// A directory read on its way: what answers it, the read, how often the remote had been replaced, and whether a later read has landed.
+type Held = (tokio::sync::oneshot::Sender<String>, tokio::task::JoinHandle<Vec<crate::protocol::Machine>>, i32, bool);
+
+/// I49 (B757): while this machine's own Tailscale is down, unanswered or restarting, the machines known so far stay listed as offline and no tunnel passes; they are back once the directory is read again, a read that fails does not drop them, and one sent before the change changes nothing. A stop, another link, another login, also when the remote for it cannot be built, and an expired login empty the list. Each machine keeps the login it was listed under, and a tunnel the one it is asked for, which the helper is told and a hub is not.
+#[tokio::test]
+async fn i49_known_machines_outlast_an_outage_of_the_own_tailscale() {
+    use std::sync::{Arc, Mutex, atomic::Ordering};
+    use super::{HelperStatus, LinkManager, abort_task, cloudflare, lock};
+    use crate::protocol::Machine;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = crate::repo_tmp("link-outage");
+    let core = crate::server::Core::open(&dir, &dir, "tok".into(), std::ffi::OsString::new()).unwrap();
+    let far = Arc::new(Mutex::new(FarSide::default()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let side = far.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let side = side.clone();
+            tokio::spawn(async move {
+                let (mut head, mut chunk) = (Vec::new(), [0u8; 1024]);
+                while !head.ends_with(b"\r\n\r\n") {
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    if n == 0 {
+                        return;
+                    }
+                    head.extend_from_slice(&chunk[..n]);
+                }
+                let head = String::from_utf8(head).unwrap().to_lowercase();
+                let mut body = None;
+                if head.starts_with("get /api/machines ") {
+                    let (hold, list) = { let mut side = lock(&side); (side.hold.take(), side.list.clone()) };
+                    body = list.map(|l| serde_json::to_string(&l).unwrap());
+                    if let Some((arrived, answer)) = hold {
+                        arrived.send(()).unwrap();
+                        body = answer.await.ok();
+                    }
+                } else if head.starts_with("get /api/m/") {
+                    let of = |name: &str| head.lines().find_map(|l| l.strip_prefix(name)).unwrap_or("none").to_owned();
+                    lock(&side).dialled.push(format!("{} {}", of("authorization: bearer "), of("x-ely-login: ")));
+                }
+                let reply = match body {
+                    Some(b) => format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()),
+                    None => "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+                };
+                // Core lets go of a read when its caller is gone.
+                socket.write_all(reply.as_bytes()).await.ok();
+            });
+        }
+    });
+    let served = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("127.0.0.1:{}", served.local_addr().unwrap().port());
+    let serving = tokio::spawn(crate::server::serve(served, core.clone()));
+    let http = reqwest::Client::new();
+    let read = || {
+        let req = http.get(format!("http://{base}/api/machines")).bearer_auth("tok");
+        async move { req.send().await.unwrap().json::<Vec<Machine>>().await.unwrap().into_iter().filter(|m| m.id != "local").collect::<Vec<_>>() }
+    };
+    let dial = || {
+        let req = http.get(format!("http://{base}/api/m/ely-a")).bearer_auth("tok").header("x-ely-login", "a%40x").header("connection", "upgrade").header("upgrade", "websocket");
+        let req = req.header("sec-websocket-version", "13").header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
+        async move { req.send().await.unwrap().status() }
+    };
+    let machine = |id: &str, online: bool| Machine { id: id.into(), name: id.into(), online, login: Some("a@x".into()) };
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    let mut pick = |n: usize| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x % n as u64) as usize
+    };
+    let mut seen = std::collections::BTreeMap::<&str, usize>::new();
+    for run in 0..300 {
+        let mgr = LinkManager::open(&dir);
+        core.set_remote(None);
+        let sign_in = |mgr: &LinkManager| {
+            let (stop, task) = mgr.activate_tailscale(&core, &dir, "m", dir.join("none"), None, None);
+            abort_task(stop, task);
+            lock(&mgr.state).ts.clone().unwrap()
+        };
+        let helper = |rt: &super::TailscaleRuntime, token: &str| {
+            rt.helper_port.store(port, Ordering::Release);
+            *lock(&rt.helper_token) = Some(token.to_owned());
+        };
+        let mut rt = Some(sign_in(&mgr));
+        let mut token = format!("t{run}-0");
+        helper(rt.as_ref().unwrap(), &token);
+        // The machines known, the login they belong to, whether a remote is installed, how often it was replaced, whether the login expired.
+        let (mut known, mut login, mut up, mut swaps, mut expired) = (Vec::<Machine>::new(), String::new(), false, 0, false);
+        let mut held: Option<Held> = None;
+        let mut steps = Vec::new();
+        for step in 0..24 {
+            let action = if held.is_some() && pick(4) == 0 { 10 } else if rt.is_none() { [6, 7, 8, 9, 10][pick(5)] } else { [0, 0, 0, 0, 1, 2, 2, 2, 3, 4, 4, 5, 6, 7, 8, 8, 8, 9, 9, 10, 11, 11][pick(22)] };
+            let had = known.len();
+            let away = |known: &mut Vec<Machine>| known.iter_mut().for_each(|m| m.online = false);
+            let what = match (action, &rt) {
+                (0 | 1, Some(rt)) => {
+                    let next = if action == 0 { "a@x" } else { ["a@x", "b@x"][pick(2)] };
+                    let st = HelperStatus { online: true, expired: false, login: next.into() };
+                    mgr.update_tailscale_status(&core, rt, st, port, &token);
+                    let other = login != next;
+                    if !up || other {
+                        swaps += 1;
+                        away(&mut known);
+                    }
+                    if other {
+                        known.clear();
+                    }
+                    let back = !up;
+                    (login, up, expired) = (next.to_owned(), true, false);
+                    if other && had > 0 { "another login" } else if back && had > 0 { "back after an outage" } else { "online" }
+                }
+                (2 | 3, Some(rt)) => {
+                    // A node that is starting may not say who it belongs to.
+                    let said = if pick(2) == 0 { String::new() } else { login.clone() };
+                    let exp = action == 3;
+                    if exp {
+                        mgr.update_tailscale_status(&core, rt, HelperStatus { online: false, expired: true, login: said }, port, &token);
+                    } else if pick(2) == 0 {
+                        mgr.update_tailscale_status(&core, rt, HelperStatus { online: false, expired: false, login: said }, port, &token);
+                        expired = false;
+                    } else {
+                        mgr.mark_tailscale_offline(&core, rt);
+                    }
+                    swaps += i32::from(up || (exp && !expired));
+                    expired |= exp;
+                    away(&mut known);
+                    if exp {
+                        known.clear();
+                    }
+                    let was = std::mem::take(&mut up);
+                    match (exp, was, had > 0) { (true, false, true) => "expired during an outage", (true, ..) => "expired", (_, true, true) => "down with machines known", _ => "down" }
+                }
+                (4, Some(rt)) => {
+                    mgr.clear_tailscale_runtime(&core, rt);
+                    token = format!("t{run}-{step}");
+                    helper(rt, &token);
+                    swaps += i32::from(up);
+                    up = false;
+                    away(&mut known);
+                    "the helper restarts"
+                }
+                (5, Some(_)) => {
+                    rt = Some(sign_in(&mgr));
+                    token = format!("t{run}-{step}");
+                    helper(rt.as_ref().unwrap(), &token);
+                    swaps += 1;
+                    (up, expired) = (false, false);
+                    away(&mut known);
+                    if had > 0 { "signs in again with machines known" } else { "signs in again" }
+                }
+                (11, Some(rt)) => {
+                    let next = ["a@x", "b@x"][pick(2)];
+                    // No request can carry this token, so the remote for it cannot be built.
+                    helper(rt, "bad\n");
+                    mgr.update_tailscale_status(&core, rt, HelperStatus { online: true, expired: false, login: next.into() }, port, "bad\n");
+                    helper(rt, &token);
+                    let keep = login == next;
+                    if !up || !keep {
+                        swaps += 1;
+                        up = false;
+                        away(&mut known);
+                    }
+                    if !keep {
+                        known.clear();
+                    }
+                    (login, expired) = (next.to_owned(), false);
+                    match (keep, had > 0) { (true, true) => "the remote cannot be built, same login", (false, true) => "the remote cannot be built, another login", _ => "the remote cannot be built" }
+                }
+                (6, _) if pick(3) == 0 => {
+                    mgr.stop(&core);
+                    swaps += 1;
+                    known.clear();
+                    (rt, up, expired) = (None, false, false);
+                    login.clear();
+                    if had > 0 { "stop with machines known" } else { "stop" }
+                }
+                (7, _) if pick(3) == 0 => {
+                    let saved = SavedLink::Cloudflare { url: format!("http://127.0.0.1:{port}"), id: "m_self".into(), token: "hub".into() };
+                    let (stop, task) = mgr.activate_cloudflare(&core, saved.clone(), cloudflare::build_remote(&saved).unwrap());
+                    abort_task(stop, task);
+                    swaps += 1;
+                    known.clear();
+                    (rt, up, expired, token) = (None, true, false, "hub".into());
+                    login.clear();
+                    if had > 0 { "another link with machines known" } else { "another link" }
+                }
+                (9, _) if held.is_none() && up => {
+                    let (arrived, has) = tokio::sync::oneshot::channel();
+                    let (answer, waits) = tokio::sync::oneshot::channel();
+                    lock(&far).hold = Some((arrived, waits));
+                    let reading = tokio::spawn(read());
+                    has.await.unwrap();
+                    held = Some((answer, reading, swaps, false));
+                    "a read is held"
+                }
+                (10, _) if held.is_some() => {
+                    let (answer, reading, at, passed) = held.take().unwrap();
+                    let late = vec![machine("ely-late", true)];
+                    answer.send(serde_json::to_string(&late).unwrap()).unwrap();
+                    let lands = at == swaps && !passed;
+                    if lands {
+                        known = late;
+                    }
+                    assert_eq!(reading.await.unwrap(), known, "run {run}, {steps:?}: a held read, lands {lands}");
+                    if lands { "a held read lands" } else if !up && had > 0 { "a held read comes late in an outage" } else { "a held read comes late" }
+                }
+                _ => {
+                    let fails = pick(3) == 0;
+                    let list: Vec<Machine> = ["ely-a", "ely-b"].iter().filter_map(|id| [None, Some(false), Some(true), Some(true)][pick(4)].map(|on| machine(id, on))).collect();
+                    lock(&far).list = (!fails).then(|| list.clone());
+                    if up && fails {
+                        away(&mut known);
+                    } else if up {
+                        known = list;
+                    }
+                    if up && let Some(held) = &mut held {
+                        held.3 = true;
+                    }
+                    assert_eq!(read().await, known, "run {run}, {steps:?}: a read, fails {fails}, up {up}");
+                    match (up, fails, had > 0) { (true, true, true) => "a read fails with machines known", (false, _, true) => "a read in an outage", _ => "a read" }
+                }
+            };
+            steps.push(what);
+            *seen.entry(what).or_insert(0) += 1;
+            let at = format!("run {run}, {steps:?}");
+            assert_eq!(core.has_remote(), up, "{at}: a remote is installed");
+            if !up {
+                assert_eq!(read().await, known, "{at}: the list with no remote");
+            }
+            lock(&far).dialled.clear();
+            let status = dial().await;
+            assert!(status.is_client_error() || status.is_server_error(), "{at}: {status}");
+            assert_eq!(lock(&far).dialled, if up { vec![format!("{token} {}", if rt.is_some() { "a%40x" } else { "none" })] } else { vec![] }, "{at}: the tunnels let through");
+        }
+        if let Some((answer, reading, ..)) = held {
+            drop(answer);
+            reading.await.unwrap();
+        }
+        mgr.stop(&core);
+    }
+    serving.abort();
+    drop(core);
+    println!("{seen:#?}");
+    for what in ["the remote cannot be built, same login", "the remote cannot be built, another login", "another login", "back after an outage", "expired during an outage", "down with machines known", "the helper restarts", "signs in again with machines known", "stop with machines known", "another link with machines known", "a held read lands", "a held read comes late in an outage", "a read fails with machines known", "a read in an outage"] {
+        assert!(seen.get(what).is_some_and(|n| *n >= 10), "{what}: {seen:#?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// I49 (B757): signing in again with a helper that is up keeps the machines known, offline, only under the same login, also when the remote for it cannot be built.
+#[tokio::test]
+async fn i49_signing_in_again_keeps_the_machines_only_under_the_same_login() {
+    use super::{HelperStatus, LinkManager, abort_task, lock, tailscale::RunningHelper};
+    use crate::protocol::Machine;
+    let dir = crate::repo_tmp("link-again");
+    let core = crate::server::Core::open(&dir, &dir, "tok".into(), std::ffi::OsString::new()).unwrap();
+    let known = Machine { id: "ely-a".into(), name: "a".into(), online: true, login: Some("a@x".into()) };
+    for login in ["a@x", "b@x"] {
+        for token in ["good", "bad\n"] {
+            let mgr = LinkManager::open(&dir);
+            let signed = |login: &str, token: &str| {
+                let st = HelperStatus { online: true, expired: false, login: login.into() };
+                let (stop, task) = mgr.activate_tailscale(&core, &dir, "m", dir.join("none"), Some(RunningHelper::fake(1, token)), Some(st));
+                abort_task(stop, task);
+            };
+            signed("a@x", "good");
+            core.know(vec![known.clone()]);
+            signed(login, token);
+            let left = if login == "a@x" { vec![Machine { online: false, ..known.clone() }] } else { vec![] };
+            assert_eq!((core.known(), core.has_remote()), (left, token == "good"), "{login}, {token:?}");
+            assert_eq!(lock(&mgr.state).ts_remote_port.is_some(), token == "good", "{login}, {token:?}");
+            mgr.stop(&core);
+        }
+    }
+    drop(core);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

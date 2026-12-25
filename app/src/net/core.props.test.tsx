@@ -39,7 +39,7 @@ function next(rng: Rng, thread: readonly ThreadEvent[]): ThreadEvent {
     { type: "user", text: `u${seq}`, turn: turn + 1 },
     { type: "status", status: "running", turn: turn && rng.bool() ? turn : turn + 1 },
     { type: "status", status: "waiting" },
-    { type: "tool", id: `t${seq}`, status: "completed" },
+    { type: "tool", id: `t${seq}`, title: "T", status: "completed" },
     { type: "plan", steps: [{ content: `p${seq}`, status: "pending" }] },
     { type: "permission", id: "ask", options: [], ...(rng.bool() ? { outcome: "allow" } : {}) },
   ];
@@ -199,6 +199,7 @@ test("I52 property: through watches, leaves, older pages, malformed pages and re
 
 test("V69: an empty Worker thread opened again after it grew reads back to its start", async () => {
   const fake = new FakeCore();
+  fake.sessions = [session(SESSION, "t")];
   fake.pageSize = 100;
   const core = new Core(fake.dial, async () => {});
   void core.run();

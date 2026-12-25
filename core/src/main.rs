@@ -1,3 +1,5 @@
+#![deny(clippy::disallowed_methods)]
+
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};

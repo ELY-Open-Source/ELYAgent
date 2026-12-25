@@ -5,11 +5,15 @@ import type { ThreadEvent } from "../protocol/ThreadEvent";
 import type { Tool } from "../protocol/Tool";
 import { BlockCache, blocks, clip, CLIP_CHARS, CLIP_LINES, DIFF_CELLS, DIFF_LINES, rows, toolFacts, toolTitle, toolView, trimAt, type Block, type Row } from "./model";
 
-/** A thread of random events: user messages open numbered turns (or none, as in old threads), a running status may open a retry turn. */
+/** A thread of random events: user messages open numbered turns (or none, as in old threads), a running status may open a retry turn; a call's first event has a title, or a request for permission with one comes first; its updates have none, also those that come in a later turn. */
 function thread(rng: Rng, n: number): ThreadEvent[] {
   const out: ThreadEvent[] = [];
   const numbered = rng.int(0, 3) > 0;
   let turn = 0;
+  let now: number | null = null;
+  const called = new Set<string>();
+  const ever = new Set<string>();
+  const requested = new Set<string>();
   for (let seq = 1; seq <= n; seq++) {
     const at = seq * 10;
     const kind = rng.int(0, 9);
@@ -17,11 +21,25 @@ function thread(rng: Rng, n: number): ThreadEvent[] {
     if (kind === 0) e = { type: "user", text: `u${seq}`, ...(numbered ? { turn: ++turn } : {}) };
     else if (kind <= 2) e = { type: "text", text: rng.pick(["a", " ", "b\n"]) };
     else if (kind === 3) e = { type: "thought", text: "t" };
-    else if (kind <= 5) e = { type: "tool", id: rng.pick(["x", "y", "z"]), kind: rng.pick(["edit", "read", "execute"]), status: rng.pick(["pending", "completed", "failed"]) };
+    else if (kind <= 5) {
+      const id = rng.pick(["x", "y", "z"]);
+      const names = requested.has(id) || (!called.has(id) && (!ever.has(id) || rng.bool()));
+      const asks = names && !requested.has(id) && rng.int(0, 3) === 0;
+      const tool = { id, ...(names ? { title: `${asks ? "ask" : "call"} ${id} ${seq}`, input: { n: seq } } : {}), kind: rng.pick(["edit", "read", "execute"]), status: rng.pick(["pending", "completed", "failed"]) };
+      requested.delete(id);
+      if (asks && rng.bool()) requested.add(id);
+      e = asks ? { type: "permission", id: `p${seq}`, tool: { ...tool, status: "pending" }, options: [] } : { type: "tool", ...tool };
+      if (names) called.add(id);
+      ever.add(id);
+    }
     else if (kind === 6) e = { type: "consult", role: "r", ms: 5 };
     else if (kind === 7) e = { type: "plan", steps: [{ content: `p${seq}`, status: "pending" }] };
     else if (kind === 8) e = rng.bool() || !numbered ? { type: "status", status: "done" } : { type: "status", status: "running", turn: rng.bool() ? turn : ++turn };
     else e = { type: "error", message: "boom" };
+    if (e.type === "user" || (e.status === "running" && e.turn !== now)) {
+      now = (e.turn as number | undefined) ?? null;
+      called.clear();
+    }
     out.push({ seq, at, ...e } as ThreadEvent);
   }
   return out;
@@ -82,6 +100,88 @@ test("I59 property: dropping the events before trimAt leaves the shown row asked
   expect(cuts > 600).toBe(true);
 });
 
+test("I59 property (B754): after rows were dropped anywhere, whatever comes later leaves the rows from there on as in the thread with nothing dropped, and no row is a call without a title", async () => {
+  const tally = { cut: 0, late: 0, "late in a later turn": 0, "asked first": 0, "plan below the cut": 0, "named again once dropped": 0 };
+  await forAll(4000, (rng, log) => {
+    const all = thread(rng, rng.int(2, 80));
+    const at = rng.int(1, all.length - 1);
+    const early = blocks(all.slice(0, at));
+    const shown = rows(early);
+    const seq = trimAt(early, shown, rng.int(0, shown.length - 1));
+    log.push(`trim before ${seq} at ${at}`, JSON.stringify(all));
+    if (seq === null) return;
+    tally.cut++;
+    const head = headAfter(NO_HEAD, all.slice(0, seq - 1));
+    const cache = new BlockCache();
+    cache.update(all.slice(seq - 1, at), head);
+    const left = rows(cache.update(all.slice(seq - 1), head), [], head);
+    const whole = rows(blocks(all));
+    const start = left.findIndex((r) => r.type !== "plan" && r.type !== "changes" && whole.some((w) => w.key === r.key));
+    const from = start < 0 ? -1 : whole.findIndex((r) => r.key === left[start].key);
+    // A call dropped before it ended and then named again shows by itself until its page is back; the plan stands after it.
+    const alone = left.filter((r) => r.type === "tool" && !whole.some((w) => w.key === r.key)) as Extract<Row, { type: "tool" }>[];
+    for (const r of alone) expect(whole.some((w) => w.type === "tool" && w.tool.id === r.tool.id && w.first < seq && w.last >= r.last)).toBe(true);
+    const rest = (list: Row[]) => (alone.length ? list.filter((r) => r.type !== "plan" && !alone.includes(r as (typeof alone)[number])).map((r) => ("called" in r ? { ...r, called: undefined } : r)).map((r) => JSON.stringify(r)) : list);
+    if (alone.length) tally["named again once dropped"]++;
+    if (from >= 0) expect(rest(left.slice(start))).toEqual(rest(whole.slice(from)));
+    expect(left.filter((r) => r.type === "tool" && r.tool.title == null)).toEqual([]);
+    const gone = whole.slice(0, Math.max(from, 0)).flatMap((r) => (r.type === "tool" && r.last > at ? [r] : []));
+    if (gone.length) tally.late++;
+    if (gone.some((r) => all.slice(r.first, r.last).some((e) => e.type === "user"))) tally["late in a later turn"]++;
+    if (left.some((r) => r.type === "tool" && all[r.first - 1].type === "permission" && r.last > r.first)) tally["asked first"]++;
+    if (gone.length && whole.slice(from).some((r) => r.type === "plan")) tally["plan below the cut"]++;
+  });
+  for (const [name, n] of Object.entries(tally)) expect([name, n > 20]).toEqual([name, true]);
+});
+
+test("I59 property: a call's row holds the title, kind, status and input its tool events gave last, over what a request for permission that came first gave; a later request changes none of them; a named event starts a new row only when the call is not there or ended in an earlier turn", async () => {
+  const tally = { "named after its request": 0, "named again in a later turn before it ended": 0, "new after it ended": 0 };
+  await forAll(1500, (rng, log) => {
+    const all = thread(rng, rng.int(2, 60));
+    log.push(JSON.stringify(all));
+    const calls: { first: number; turn: number; asked: boolean; tool: Record<string, unknown> }[] = [];
+    let [turn, number] = [0, null as number | null];
+    for (const e of all) {
+      if (e.type === "user" || (e.type === "status" && e.status === "running" && e.turn !== undefined && e.turn !== number)) [turn, number] = [turn + 1, e.turn ?? null];
+      const said = e.type === "tool" ? { id: e.id, title: e.title, kind: e.kind, status: e.status, input: e.input } : e.type === "permission" ? { ...e.tool! } : null;
+      if (!said) continue;
+      const was = calls.findLast((c) => c.tool.id === said.id);
+      const ended = was?.tool.status === "completed" || was?.tool.status === "failed";
+      if (said.title && (!was || (was.turn < turn && ended))) {
+        if (was) tally["new after it ended"]++;
+        calls.push({ first: e.seq, turn, asked: e.type === "permission", tool: said });
+      } else if (was && e.type === "tool") {
+        if (said.title && was.asked) tally["named after its request"]++;
+        if (said.title && was.turn < turn) tally["named again in a later turn before it ended"]++;
+        for (const [k, v] of Object.entries(said)) if (v !== undefined) was.tool[k] = v;
+      }
+    }
+    expect(blocks(all).flatMap((b) => (b.type === "tool" ? [[b.first, b.tool]] : []))).toEqual(calls.map((c) => [c.first, c.tool]));
+  });
+  for (const [name, n] of Object.entries(tally)) expect([name, n > 20]).toEqual([name, true]);
+});
+
+test("I59 property: as events come, the plan of a turn moves among the rows there only when a new call or thought starts, never back up", async () => {
+  const tally = { moved: 0, updated: 0 };
+  await forAll(1500, (rng, log) => {
+    const all = thread(rng, rng.int(2, 60));
+    log.push(JSON.stringify(all));
+    let was = blocks(all.slice(0, 1));
+    for (let n = 2; n <= all.length; n++) {
+      const now = blocks(all.slice(0, n));
+      const [before, after] = [was, now].map((list) => rows(list).filter((r) => r.type !== "changes").map(keyOf));
+      const there = after.filter((key) => before.includes(key));
+      const step = now.length > was.length && ["tool", "thought"].includes(now.at(-1)!.type);
+      if (!step) expect([n, there]).toEqual([n, before]);
+      else for (const [i, key] of before.entries()) if (key.startsWith("plan:")) expect([n, there.indexOf(key) >= i]).toEqual([n, true]);
+      if (there.join() !== before.join()) tally.moved++;
+      if (all[n - 1].type === "tool" && now.length === was.length && now.some((b) => b.type === "plan")) tally.updated++;
+      was = now;
+    }
+  });
+  for (const [name, n] of Object.entries(tally)) expect([name, n > 20]).toEqual([name, true]);
+});
+
 /** The changes row each tool call's turn shows, by the seq of the call's latest event (a page may cut a call's updates from its start). */
 function changesOf(list: readonly Row[]): Map<number, string> {
   const out = new Map<number, string>();
@@ -104,13 +204,15 @@ test("I59 property: a tool call in a page shows its turn's changes row with the 
     const page = changesOf(rows(list));
     const first = new Map(list.flatMap((b) => (b.type === "tool" ? [[b.last, b.first] as const] : [])));
     const whole = changesOf(rows(blocks(all)));
+    /** Calls the page cuts in two: what it holds of one may show by itself, in another turn. */
+    const split = new Set(blocks(all).flatMap((b) => (b.type === "tool" && b.first < events[0].seq ? [b.last] : [])));
     for (const [tool, key] of whole) {
-      if (tool < events[0].seq) continue;
+      if (!first.has(tool) || split.has(tool)) continue;
       const turn = Number(key.slice("changes:".length));
       const numbered = events.some((e) => e.seq < first.get(tool)! && (e.type === "user" || (e.type === "status" && e.status === "running")) && e.turn === turn);
       expect([tool, page.get(tool)]).toEqual([tool, numbered ? key : undefined]);
     }
-    for (const tool of page.keys()) expect([tool, whole.has(tool)]).toEqual([tool, true]);
+    for (const tool of page.keys()) if (!split.has(tool)) expect([tool, whole.has(tool)]).toEqual([tool, true]);
   });
 });
 

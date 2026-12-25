@@ -8,6 +8,8 @@ export function createLinkStatus(desktopConn: ReturnType<typeof connectMachines>
   const tailscaleExpired = signal(false);
   /** How local Core is reached from elsewhere, from its last link status; null while it has not said. */
   const via = signal<"cloudflare" | "tailscale" | "none" | null>(null);
+  /** The login or hub last named, so another one has the machines read again at once. */
+  let reached = "";
   let linkSeq = 0;
   let linkTimer: ReturnType<typeof setInterval> | null = null;
   const clearLinkTimer = () => {
@@ -19,10 +21,12 @@ export function createLinkStatus(desktopConn: ReturnType<typeof connectMachines>
   const applyLinkStatus = (st: Link) => {
     via.set(st.via?.via ?? "none");
     const expired = st.via?.via === "tailscale" && st.expired;
-    if (tailscaleExpired() !== expired) {
-      tailscaleExpired.set(expired);
-      refreshMachines();
-    }
+    const named = (st.via?.via === "tailscale" ? st.via.login : st.via?.url) || reached;
+    const other = reached !== "" && named !== reached;
+    reached = named;
+    if (tailscaleExpired() === expired && !other) return;
+    tailscaleExpired.set(expired);
+    refreshMachines();
   };
   const syncLinkStatus = (st: Link) => {
     ++linkSeq;
